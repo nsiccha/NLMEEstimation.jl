@@ -34,6 +34,14 @@ failing or silently behaving differently at run time.
   subject instead of once per block. On one CPU it took a half to a quarter of the
   time for 12 to 200 equal-size subjects, and 0.1 ms instead of 3.2 ms for 100
   subjects with 8 nested units each. Seeded fits can change in their last digits.
+- `DualAveragingMALA` passes on every model error that does not mean "outside the
+  model's domain" (`DomainError`, `OverflowError`, `PosDefException`). It dropped
+  such an error when another subject's proposal in the same batch was infeasible
+  and a second evaluation succeeded.
+- `saem` with `WarmupHMCNUTS` on a batched model ends every subject's task before it
+  returns or throws. A batched `conditional_loglikelihoods` that returns the wrong
+  number of values there gets a `DimensionMismatch`; one value too few left the
+  chains waiting forever.
 
 ## 0.2.14
 

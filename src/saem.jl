@@ -299,6 +299,7 @@ function _saem_mala_proposal_gradients(model, subjects, θ, σ, prior, proposal,
     try
         _, f1, G1 = _complete_gradients(model, subjects, θ, σ, prior, proposal)
     catch err
+        err isa _InfeasibleEvaluation || rethrow()
         first_error = err
     end
     if first_error !== nothing || f1 === nothing || length(f1) != n ||
@@ -641,15 +642,17 @@ function _saem_chains(::BatchedEvaluation, chain, model, ids, θ, σ, prior, pos
     requests = Channel{Tuple{Int, Symbol, Any}}(Inf)
     replies = [Channel{Any}(1) for _ in positions]
     results = Vector{Any}(undef, length(positions))
+    tasks = Task[]
     try
         for (j, k) in enumerate(positions)
             target = _SAEMSubjectTarget(_LockstepConditional(j, requests, replies[j]),
                 _subject_prior(prior, ids[k]))
-            @async try
+            task = @async try
                 put!(requests, (j, :returned, chain(k, target)))
             catch err
                 put!(requests, (j, :threw, err))
             end
+            push!(tasks, task)
         end
         unfinished = length(positions)
         waiting = Vector{Any}(nothing, length(positions))
@@ -678,6 +681,8 @@ function _saem_chains(::BatchedEvaluation, chain, model, ids, θ, σ, prior, pos
                 isempty(chains) && continue
                 answers = _saem_batch_conditionals(Val(kind), model,
                     ids[positions[chains]], θ, σ, [last(waiting[j]) for j in chains])
+                length(answers) == length(chains) || throw(DimensionMismatch(
+                    "SAEM $kind batch returned $(length(answers)) answers for $(length(chains)) subjects"))
                 for (j, answer) in zip(chains, answers)
                     put!(replies[j], answer)
                 end
@@ -686,7 +691,11 @@ function _saem_chains(::BatchedEvaluation, chain, model, ids, θ, σ, prior, pos
         end
         return results
     finally
+        # Closing replies releases chains waiting for an evaluation. Join them
+        # before returning or propagating an error, including their cleanup.
         foreach(close, replies)
+        foreach(wait, tasks)
+        close(requests)
     end
 end
 

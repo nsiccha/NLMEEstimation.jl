@@ -8,8 +8,9 @@ const TEST_FILES = ["changelog.jl", "docstrings.jl", "layout.jl", "covariance_in
     "ebe_large_subjects.jl", "kinks.jl", "focei.jl", "covariance.jl", "marginal.jl",
     "louis.jl", "ragged_covariance.jl", "diagnostics.jl", "numerical_primitives.jl",
     "saem.jl", "saem_nuts.jl", "saem_start_floor.jl", "saem_mala.jl",
-    "saem_nuts_reference.jl", "saem_nuts_lockstep.jl", "saem_nuts_threads.jl",
-    "saem_minibatch.jl", "saem_ragged_kernels.jl", "integrated_saem.jl",
+    "saem_failure_contract.jl", "saem_nuts_reference.jl", "saem_nuts_lockstep.jl",
+    "saem_orchestration.jl", "saem_nuts_threads.jl", "saem_minibatch.jl",
+    "saem_ragged_kernels.jl", "integrated_saem.jl",
     "population_gradient_hook.jl", "population_prior.jl", "fixed_omega.jl",
     "infeasible.jl", "progress.jl"]
 
