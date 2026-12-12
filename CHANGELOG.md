@@ -14,6 +14,17 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.13
+
+- `OneCompartmentOral` now evaluates the concentration and its first
+  derivatives smoothly at equal and nearly equal absorption and elimination
+  rates. This corrects the observation Jacobians and likelihood gradients.
+- **Breaking:** `omega_parameters` (both layouts), `FixedOmega` and
+  `simulate_one_compartment_oral` reject nonfinite or materially asymmetric
+  matrices. Mirrored entries within rounding tolerance are averaged.
+  If you supplied only one triangle, wrap the matrix with
+  `Symmetric(Ω, :L)` or `Symmetric(Ω, :U)` to specify which one to read.
+
 ## 0.2.12
 
 - `saem` starts on `SAEMOptions.omega_floor`: an estimated part of `ω0` below it

@@ -17,6 +17,15 @@ println(isapprox(omega_matrix(layout, ω), Ω))
 
 A single-effect block stores the logarithm of its standard deviation. A multivariate block stores Cholesky entries, so its off-diagonal coordinates are neither correlations nor covariances. Convert with `omega_parameters` and `omega_matrix` instead of constructing those coordinates by inspection.
 
+Supply a finite, symmetric, positive definite covariance for each block. If
+only one triangle contains data, use `Symmetric(Ω, :L)` for the lower triangle
+or `Symmetric(Ω, :U)` for the upper. In a plain matrix both triangles count.
+The package averages mirrored entries when their difference, divided by the
+product of the two standard deviations, is at most `max(1e-12, 8eps(T))`
+for floating-point type `T` (otherwise `1e-12`). Larger discrepancies raise
+an error. The same rule applies to ragged families, `FixedOmega` and the oral
+simulator. Entries between independent blocks must be exactly zero.
+
 ## Subject-specific dimensions
 
 A ragged layout shares covariance parameters across named families while allowing subjects to have different sets of effects. Each entry of `subject_families` lists the family of each successive block in that subject's effect vector. Repeating a family creates another independent block with the same covariance.

@@ -40,7 +40,12 @@ y_{ij} &\sim \operatorname{Normal}(C_i(t_{ij}),\exp(\sigma_1)^2),\qquad
 \end{aligned}
 ```
 
-The package implementation evaluates the concentration expression with a stable limiting form when absorption and elimination rates coincide. The model owns the observation density. NLMEEstimation adds the random-effect prior, so that prior must not be included again inside the conditional likelihood.
+At equal rates ``k_a=k_e=k``, the quotient of exponentials in the concentration
+formula becomes ``t e^{-kt}``. Its derivative with respect to either rate is
+``-t^2 e^{-kt}/2``. Near equality the model uses a series about the midpoint
+of the rates to preserve both derivatives. The model owns the observation
+density. NLMEEstimation adds the random-effect prior, so that prior must not
+be included again inside the conditional likelihood.
 
 The generated views identify the coordinates and covariance blocks used by this model:
 
