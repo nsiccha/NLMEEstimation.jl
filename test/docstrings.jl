@@ -28,15 +28,18 @@ end
 
 @testset "docstring cross-references parse and resolve" begin
     modules = (NE, NE.ReferenceModels)
-    links, raw = Tuple{Symbol, Markdown.Link}[], Tuple{Symbol, String}[]
+    links, raw = Tuple{Docs.Binding, Markdown.Link}[], Tuple{Docs.Binding, String}[]
     for mod in modules, (binding, multi) in Docs.meta(mod), (_, doc) in multi.docs
-        _doc_links!(links, raw, Markdown.parse(join(string.(doc.text))), binding.var)
+        _doc_links!(links, raw, Markdown.parse(join(string.(doc.text))), binding)
     end
-    documented = Set(binding.var for mod in modules for binding in keys(Docs.meta(mod)))
+    # Documenter resolves unqualified names in the docstring's own module.
+    # A name documented in the parent can still be missing from ReferenceModels.
+    documented = Set(binding for mod in modules for binding in keys(Docs.meta(mod)))
     refs = [(owner, link) for (owner, link) in links if link.url == "@ref"]
     @test length(refs) > 100
     @test isempty(raw)
     unresolved = [(owner, Markdown.plain(Markdown.Paragraph(link.text))) for (owner, link) in refs
-        if Symbol(strip(replace(Markdown.plain(Markdown.Paragraph(link.text)), "`" => ""))) ∉ documented]
+        if Docs.Binding(owner.mod, Symbol(strip(replace(
+            Markdown.plain(Markdown.Paragraph(link.text)), "`" => "")))) ∉ documented]
     @test isempty(unresolved)
 end

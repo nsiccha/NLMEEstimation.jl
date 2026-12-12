@@ -10,7 +10,7 @@ using LinearAlgebra
 using Random
 import ..NLMEEstimation as NE
 import DifferentiationInterface as DI
-using ..NLMEEstimation: NLMELayout, MuReferencing, GaussianObservations
+using ..NLMEEstimation: NLMELayout, MuReferencing, GaussianObservations, omega_parameters
 
 export OneCompartmentOral, PKSubject, AdditiveError, CombinedError, simulate_one_compartment_oral
 
