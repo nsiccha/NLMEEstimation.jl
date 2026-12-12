@@ -10,7 +10,7 @@ using LinearAlgebra
 using Random
 import ..NLMEEstimation as NE
 import DifferentiationInterface as DI
-using ..NLMEEstimation: NLMELayout, MuReferencing, GaussianObservations
+using ..NLMEEstimation: NLMELayout, MuReferencing, GaussianObservations, omega_parameters
 
 export OneCompartmentOral, PKSubject, AdditiveError, CombinedError, simulate_one_compartment_oral
 
@@ -168,13 +168,20 @@ function observation_moment(error_model, p, dose, t, σ)
     return C, residual_variance(error_model, σ, C)
 end
 
-# (exp(-ke t) - exp(-ka t)) / (ka - ke), accurate when ka ≈ ke. The expression is
-# symmetric in the two rates; factoring out the slower one keeps the expm1
-# argument nonpositive, so neither rate ordering overflows.
+# (exp(-ke t) - exp(-ka t)) / (ka - ke). Near a tie use the midpoint
+# times sinh(x)/x. Its even series keeps both rate derivatives smooth,
+# including at equality where each is -t² exp(-ka t)/2.
 function bateman(ka, ke, t)
+    x = (ka - ke) * t / 2
+    if abs(x) <= 1/16
+        # The omitted x^10/11! term is below 3e-20 here (slope below 4e-18).
+        z = x * x
+        ratio = 1 + z/6 * (1 + z/20 * (1 + z/42 * (1 + z/72)))
+        return t * exp(-(ka * t + ke * t) / 2) * ratio
+    end
+    # Factor out the slower rate to avoid overflow for either ordering.
     slow, fast = minmax(ka, ke)
     d = fast - slow
-    iszero(d) && return t * exp(-slow * t)
     return -exp(-slow * t) * expm1(-d * t) / d
 end
 
@@ -186,12 +193,16 @@ end
 
 Simulate a study from [`OneCompartmentOral`](@ref) with `η_i ~ N(0, Ω)` and body
 weights uniform on `weight_range`. Returns the subjects and the true random effects.
+The 3×3 covariance must satisfy the same checks as [`omega_parameters`](@ref).
 """
 function simulate_one_compartment_oral(rng::AbstractRNG, θ, σ, Ω::AbstractMatrix;
         error_model::ResidualError = CombinedError(), nsubjects::Integer = 20, dose::Real = 320.0,
         weight_range = (50.0, 90.0), times = [0.25, 0.5, 1, 2, 3.5, 5, 7, 9, 12, 24],
         reference_weight::Real = 70.0)
-    L = cholesky(Symmetric(Matrix(Ω))).L
+    size(Ω) == (3, 3) || throw(DimensionMismatch(
+        "simulate_one_compartment_oral: Ω has size $(size(Ω)), expected (3, 3)"))
+    block = NE._covariance_matrix(Ω, "simulate_one_compartment_oral: Ω")
+    L = cholesky!(Symmetric(block)).L
     subjects = PKSubject[]
     etas = Vector{Float64}[]
     for _ in 1:nsubjects

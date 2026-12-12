@@ -4,6 +4,8 @@ using Test
     include("changelog.jl")
     include("docstrings.jl")
     include("layout.jl")
+    include("covariance_inputs.jl")
+    include("oral_derivatives.jl")
     include("protocol.jl")
     include("empirical_bayes.jl")
     include("ragged.jl")

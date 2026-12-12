@@ -5,7 +5,8 @@
 A known value for all or part of one random-effect covariance family, declared
 through [`fixed_omega`](@ref). `FixedOmega(Ω)` holds the whole family at the
 covariance matrix `Ω`, like nlmixr2's `fix()` on an ω block or NONMEM's
-`OMEGA … FIX`.
+`OMEGA … FIX`. Covariance and correlation matrices follow the finiteness
+and symmetry checks of [`omega_parameters`](@ref).
 
 The keyword form fixes parts of a family in standard-deviation and correlation
 terms, `Ω = D R D` with `D = Diagonal(sd)`:
@@ -28,15 +29,12 @@ struct FixedOmega
         sd === nothing || all(x -> x === nothing || (isfinite(x) && x > 0), sd) ||
             throw(ArgumentError("FixedOmega: fixed standard deviations must be finite and positive, got $sd"))
         if correlation !== nothing
-            R = Matrix{Float64}(correlation)
-            k = size(R, 1)
-            size(R) == (k, k) && k >= 1 || throw(ArgumentError(
-                "FixedOmega: correlation must be a square matrix, got size $(size(R))"))
+            k = size(correlation, 1)
+            size(correlation) == (k, k) && k >= 1 || throw(ArgumentError(
+                "FixedOmega: correlation must be a square matrix, got size $(size(correlation))"))
+            R = _covariance_matrix(correlation, "FixedOmega: correlation", Float64)
             all(j -> isapprox(R[j, j], 1; atol = 1.0e-12), 1:k) || throw(ArgumentError(
                 "FixedOmega: correlation must have a unit diagonal"))
-            isapprox(R, R'; atol = 1.0e-12) || throw(ArgumentError(
-                "FixedOmega: correlation must be symmetric"))
-            R = (R + R') / 2
             for j in 1:k
                 R[j, j] = 1
             end
@@ -58,12 +56,11 @@ function FixedOmega(Ω::AbstractMatrix{<:Real})
     k = size(Ω, 1)
     size(Ω) == (k, k) && k >= 1 || throw(ArgumentError(
         "FixedOmega: Ω must be a square matrix, got size $(size(Ω))"))
-    isapprox(Ω, Ω'; rtol = 1.0e-12) || throw(ArgumentError("FixedOmega: Ω must be symmetric"))
-    isposdef(Symmetric(Matrix{Float64}(Ω))) || throw(ArgumentError(
+    A = _covariance_matrix(Ω, "FixedOmega: Ω", Float64)
+    isposdef(Symmetric(A)) || throw(ArgumentError(
         "FixedOmega: Ω must be positive definite"))
-    sd = sqrt.(Float64.(diag(Ω)))
-    R = Matrix{Float64}(Ω) ./ (sd * sd')
-    R = (R + R') / 2
+    sd = sqrt.(diag(A))
+    R = A ./ (sd * sd')
     for j in 1:k
         R[j, j] = 1
     end

@@ -114,8 +114,14 @@ omega_matrix(layout::RaggedNLMELayout, ω::AbstractVector) =
 function omega_parameters(layout::RaggedNLMELayout, Ω::AbstractVector{<:AbstractMatrix})
     length(Ω) == length(layout.family_sizes) || throw(DimensionMismatch(
         "Ω needs one covariance matrix per family"))
-    return reduce(vcat, [omega_parameters(NLMELayout(0, 0, [k]), matrix)
-        for (k, matrix) in zip(layout.family_sizes, Ω)])
+    segments = map(eachindex(layout.family_sizes)) do f
+        k, matrix = layout.family_sizes[f], Ω[f]
+        size(matrix) == (k, k) || throw(DimensionMismatch(
+            "omega_parameters: Ω family $f has size $(size(matrix)), expected ($k, $k)"))
+        ω = Vector{float(eltype(matrix))}(undef, k * (k + 1) ÷ 2)
+        _omega_block!(ω, matrix, "omega_parameters: Ω family $f")
+    end
+    return reduce(vcat, segments)
 end
 NLMELayout(; ntheta::Integer, nsigma::Integer, eta_blocks::AbstractVector{<:Integer}) =
     NLMELayout(ntheta, nsigma, eta_blocks)
@@ -191,12 +197,53 @@ function omega_matrix(layout::NLMELayout, ω::AbstractVector)
     return Matrix(L * L')
 end
 
+# Read logical entries, including the triangle selected by an explicit Symmetric.
+# Only the new, dense copy may be changed. Compare on the correlation scale so
+# neither the units of a margin nor the size of another block affects the test.
+function _covariance_matrix(Ω, label, ::Type{T} = float(eltype(Ω))) where T
+    A = Matrix{T}(Ω)
+    bad = findfirst(!isfinite, A)
+    isnothing(bad) || throw(ArgumentError(
+        "$label[$(bad[1]), $(bad[2])] must be finite, got $(A[bad])"))
+    tol = eltype(Ω) <: AbstractFloat ? max(1e-12, 8eps(eltype(Ω))) : 1e-12
+    for j in axes(A, 2)
+        A[j, j] > 0 || throw(ArgumentError("$label[$j, $j] must be positive"))
+        for i in 1:j-1
+            a, b = A[i, j], A[j, i]
+            a == b && continue
+            abs(a - b) <= tol * sqrt(A[i, i]) * sqrt(A[j, j]) || throw(ArgumentError(
+                "$label must be symmetric, entries [$i, $j] = $a and [$j, $i] = $b disagree"))
+            lo, hi = minmax(a, b)
+            A[i, j] = A[j, i] = lo + (hi - lo) / 2
+        end
+    end
+    return A
+end
+
+function _omega_block!(ω, Ω, label)
+    block = _covariance_matrix(Ω, label)
+    ch = cholesky!(Symmetric(block); check = false)
+    issuccess(ch) || throw(ArgumentError("$label is not positive definite"))
+    L = ch.L
+    c = firstindex(ω)
+    for j in axes(L, 1), l in 1:j
+        ω[c] = j == l ? log(L[j, l]) : L[j, l]
+        c += 1
+    end
+    return ω
+end
+
 """
-    omega_parameters(layout, Ω::AbstractMatrix) -> Vector{Float64}
+    omega_parameters(layout::NLMELayout, Ω::AbstractMatrix)
+    omega_parameters(layout::RaggedNLMELayout, Ω::AbstractVector{<:AbstractMatrix})
 
 Inverse of [`omega_matrix`](@ref): the unconstrained Ω parameters ω of a covariance
-matrix Ω. Throws if Ω has nonzero entries outside the layout's η blocks or if a
-block is not positive definite.
+matrix Ω, or one matrix per family for a ragged layout. Entries outside the
+layout's η blocks must be zero. Each block must be finite, symmetric and
+positive definite. Mirrored entries may differ by at most
+`max(1e-12, 8eps(T)) * sqrt(Ω[i,i]) * sqrt(Ω[j,j])` for floating-point inputs
+of type `T` (use `1e-12` for the multiplier otherwise). Such pairs are averaged.
+Pass `Symmetric(Ω, :L)` or `Symmetric(Ω, :U)` to select one triangle explicitly.
 """
 function omega_parameters(layout::NLMELayout, Ω::AbstractMatrix)
     n = neta(layout)
@@ -211,17 +258,8 @@ function omega_parameters(layout::NLMELayout, Ω::AbstractMatrix)
             "omega_parameters: Ω[$j, $l] = $(Ω[j, l]) couples η components in different blocks of $(layout.eta_blocks)"))
     end
     ω = zeros(float(eltype(Ω)), nomega(layout))
-    for (er, or) in zip(eta_ranges, omega_ranges)
-        block = Symmetric(Matrix(Ω[er, er]))
-        ch = cholesky(block; check = false)
-        issuccess(ch) || throw(ArgumentError(
-            "omega_parameters: the Ω block for η components $er is not positive definite"))
-        L = ch.L
-        c = first(or)
-        for j in 1:length(er), l in 1:j
-            ω[c] = j == l ? log(L[j, l]) : L[j, l]
-            c += 1
-        end
+    for (b, (er, or)) in enumerate(zip(eta_ranges, omega_ranges))
+        _omega_block!(view(ω, or), view(Ω, er, er), "omega_parameters: Ω block $b (η $er)")
     end
     return ω
 end
