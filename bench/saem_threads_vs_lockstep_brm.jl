@@ -10,7 +10,7 @@
 # printed. A ratio is lockstep's wall time over threads', so above 1 means threads are
 # faster. Run one process per thread count on at least as many CPUs as threads:
 #
-# Use an environment holding this checkout, BRM and BRM's Enzyme:
+# Use an environment holding this checkout, BRM 0.3.0 or later and BRM's Enzyme:
 #
 #   julia --project=<env> --threads=<T> bench/saem_threads_vs_lockstep_brm.jl \
 #       <units> <rows> <output> [<round pairs> <start pairs> <fit pairs>]
@@ -18,6 +18,9 @@ using BayesianRegressionModels, ReactiveKernels, ReactiveKernelsPPL, Enzyme
 using DifferentiationInterface: AutoEnzyme
 using NLMEEstimation, LinearAlgebra, Printf, Random, Statistics
 import NLMEEstimation as NE
+# BRM's estimator route needs its fitting packages loaded.
+import KLU, Krylov, KrylovKit, LimitedLDLFactorizations, MCMCDiagnosticTools, MUMPS
+import SelectedInversion, SparseMatrixColorings
 
 const UNITS, ROWS = parse(Int, ARGS[1]), parse(Int, ARGS[2])
 const OUTPUT = open(ARGS[3], "a")
@@ -50,7 +53,7 @@ pk_model(data) = @brm data begin
         CL = exp(log_CL[i])
         Vc = exp(log_V[i])
         pred[i] = dose[i] / Vc .* exp.(-(CL / Vc) .* t[i])
-        dv[i] ~ normal(pred[i], sigma)
+        dv[i] .~ Normal.(pred[i], sigma)
     end
 end
 
