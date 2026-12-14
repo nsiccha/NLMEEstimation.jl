@@ -1,12 +1,15 @@
 # Textbook-frequency SAEM M-step with BRM's slope MuReferencing trait.
-# Run from a project that develops this NLMEEstimation checkout, BRM 1e7fbaa,
+# Run from a project that develops this NLMEEstimation checkout, BRM 0.3.0 or later,
 # and the matching ReactiveKernels/RKPPL sources.
 using BayesianRegressionModels, ReactiveKernels, ReactiveKernelsPPL
 using NLMEEstimation, Distributions, Random, LinearAlgebra, Printf
 using DifferentiationInterface: AutoEnzyme
 import Enzyme
+# BRM's estimator route needs its fitting packages loaded.
+import KLU, Krylov, KrylovKit, LimitedLDLFactorizations, MCMCDiagnosticTools, MUMPS
+import SelectedInversion, SparseMatrixColorings
 
-include(joinpath(@__DIR__, "..", "research", "pk-comparison", "brm_rkppl_pk_fixture.jl"))
+include("brm_pk_model.jl")
 
 BLAS.set_num_threads(1)
 const AD = AutoEnzyme(; mode=Enzyme.Reverse)
