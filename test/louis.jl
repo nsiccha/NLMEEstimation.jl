@@ -8,7 +8,7 @@ import Optim
 using DelimitedFiles
 isdefined(@__MODULE__, :TestCommon) || include("common.jl")
 using .TestCommon: growth_model, growth_exact, occasions_model, occasions_exact_nested,
-    occasions_sparse, theoph_model
+    occasions_sparse, theoph_model, louis_information
 
 @testset "Louis's identity: nested occasions against the exact information" begin
     # Eight subjects of 10–60 occasions at the exact maximum. The posterior is
@@ -83,13 +83,16 @@ end
     # on it, and this one is −‖x‖²/(2·2²).
     prior_model = growth_model(prior_sd = 2.0)
     short = LouisInformation(draws = 200, burnin = 50)
-    plain = covariance_step(model, fit.theta, fit.sigma, fit.omega; method = :r,
-        approximation = short, rng = Xoshiro(3))
-    with_prior = covariance_step(prior_model, fit.theta, fit.sigma, fit.omega; method = :r,
-        approximation = short, rng = Xoshiro(3))
-    @test with_prior.objective == :MAP
+    # The same Monte Carlo error cancels in the difference even when 200
+    # draws leave a variance direction indefinite.
+    plain = louis_information(model, x̂, short, Xoshiro(3))
+    with_prior = louis_information(prior_model, x̂, short, Xoshiro(3))
     @test with_prior.R - plain.R ≈ I(6) / 4 atol = 1e-6
     @test with_prior.gradient - plain.gradient ≈ -x̂ / 4 atol = 1e-6
+    posterior = covariance_step(prior_model, fit.theta, fit.sigma, fit.omega;
+        method = :s, approximation = short, rng = Xoshiro(3))
+    @test posterior.objective == :MAP
+    @test posterior.gradient ≈ with_prior.gradient
 end
 
 @testset "Louis's identity: nlmixr2 SAEM \"sa\" oracle on theophylline" begin

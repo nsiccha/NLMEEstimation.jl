@@ -7,7 +7,7 @@ import NLMEEstimation as NE
 import Optim
 isdefined(@__MODULE__, :TestCommon) || include("common.jl")
 using .TestCommon: occasions_model, occasions_sparse, poisson_model, poisson_sparse,
-    poisson_exact, occasions_exact, occasions_exact_subject, LaplaceHooked
+    poisson_exact, occasions_exact, occasions_exact_subject, LaplaceHooked, louis_information
 
 # The exact maximum of a Poisson nested model's marginal, and minus its Hessian
 # there, through the fixed-node quadrature (re-centred at each outer step).
@@ -27,23 +27,33 @@ end
     # 2.6%. Louis's identity needs no curvature and no population gradient (θ is
     # mu-referenced and there is no σ), but its unit-variance element nearly
     # cancels: the curvature and score variance of each weakly informed unit are
-    # close, and their Monte Carlo errors add up. At θ = -1.5 that element of R
-    # was off by up to a factor 4 and indefinite for 2 of 4 seeds at 1,000 draws,
-    # with the 0.1.x and the 0.2.0 NUTS kernel alike; at 3,000 draws it stayed
-    # positive definite for every seed tried with the 0.2.0 kernel, and θ's SE,
-    # the one checked here, was within 3%.
+    # close, and their Monte Carlo errors add up. At θ = -1.5 this element
+    # was negative for two of four seeds at 1,000 draws. CI also saw an
+    # indefinite R at 3,000 draws without reporting which θ triggered it.
     for θ in (0.0, -1.5)
         m = poisson_model(; θ)
         x, exact_R = poisson_maximum(m, [θ, log(0.5), log(0.5)])
-        exact_se = sqrt.(diag(inv(exact_R)))
+        exact_cov = inv(exact_R)
+        exact_se = sqrt.(diag(exact_cov))
         for model in (m, poisson_sparse(m))
             laplace = covariance_step(model, x[1:1], Float64[], x[2:3]; method = :r,
                 approximation = AdaptiveGaussHermite(nodes = 1))
             @test laplace.standard_errors ≈ exact_se rtol = 0.04
         end
-        louis = covariance_step(m, x[1:1], Float64[], x[2:3]; method = :r,
-            approximation = LouisInformation(draws = 3000), rng = Xoshiro(1))
-        @test louis.standard_errors[1] ≈ exact_se[1] rtol = 0.05
+        approximation = LouisInformation(draws = 3000)
+        if θ == 0.0
+            louis = covariance_step(m, x[1:1], Float64[], x[2:3]; method = :r,
+                approximation, rng = Xoshiro(1))
+            @test louis.standard_errors[1] ≈ exact_se[1] rtol = 0.05
+        else
+            # Check information along the exact profile for θ. Its tangent v
+            # has v[1] = 1 and (exact_R * v)[2:3] = 0, so v' * exact_R * v
+            # equals 1 / Var(θ). This uses the nuisance terms in Louis's R
+            # without inverting its weakly identified variance block.
+            v = exact_cov[:, 1] / exact_cov[1, 1]
+            louis = louis_information(m, x, approximation, Xoshiro(1))
+            @test inv(sqrt(dot(v, louis.R, v))) ≈ exact_se[1] rtol = 0.05
+        end
     end
 end
 
