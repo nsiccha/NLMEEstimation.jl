@@ -27,12 +27,14 @@ end
     # 2.6%. Louis's identity needs no curvature and no population gradient (θ is
     # mu-referenced and there is no σ), but its unit-variance element nearly
     # cancels: the curvature and score variance of each weakly informed unit are
-    # close, and their Monte Carlo errors add up. At θ = -1.5 that element of R
-    # was off by up to a factor 4 and indefinite for 2 of 4 seeds at 1,000 draws,
-    # with the 0.1.x and the 0.2.0 NUTS kernel alike; at 3,000 draws it stayed
-    # positive definite for every seed tried with the 0.2.0 kernel, and θ's SE,
-    # the one checked here, was within 3%.
-    for θ in (0.0, -1.5)
+    # close, and their Monte Carlo errors add up. At θ = -1.5 that element is 5.5
+    # and its error at 3,000 draws has an SD near 5, so R was indefinite for 3 of
+    # 20 seeds with WarmupHMC 0.3.44 and 6 of 20 with 0.3.7, and which seeds
+    # differs between platforms. There θ's SE is checked at a fixed unit variance,
+    # against the same block of the exact R: within 1% for all 20 seeds. At
+    # θ = 0 the element is 68 and the full R was positive definite for all 20,
+    # with θ's SE within 2%.
+    for (θ, free) in ((0.0, 1:3), (-1.5, 1:2))
         m = poisson_model(; θ)
         x, exact_R = poisson_maximum(m, [θ, log(0.5), log(0.5)])
         exact_se = sqrt.(diag(inv(exact_R)))
@@ -41,9 +43,9 @@ end
                 approximation = AdaptiveGaussHermite(nodes = 1))
             @test laplace.standard_errors ≈ exact_se rtol = 0.04
         end
-        louis = covariance_step(m, x[1:1], Float64[], x[2:3]; method = :r,
+        louis = covariance_step(m, x[1:1], Float64[], x[2:3]; free, method = :r,
             approximation = LouisInformation(draws = 3000), rng = Xoshiro(1))
-        @test louis.standard_errors[1] ≈ exact_se[1] rtol = 0.05
+        @test louis.standard_errors[1] ≈ sqrt(inv(exact_R[free, free])[1, 1]) rtol = 0.05
     end
 end
 

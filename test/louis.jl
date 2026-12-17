@@ -10,6 +10,20 @@ isdefined(@__MODULE__, :TestCommon) || include("common.jl")
 using .TestCommon: growth_model, growth_exact, occasions_model, occasions_exact_nested,
     occasions_sparse, theoph_model
 
+# Louis's information and score at `x`, every coordinate estimated, before
+# `covariance_step` inverts the information: few draws can leave it indefinite.
+function louis_information(model, x, approximation::LouisInformation, rng)
+    layout = nlme_layout(model)
+    nθ = layout.ntheta
+    nθσ = nθ + layout.nsigma
+    split(y) = (y[1:nθ], y[nθ+1:nθσ], y[nθσ+1:end])
+    prepared = NE._prepare_marginal(approximation, model, split(x)..., nothing, nothing, rng)
+    lp = population_logprior(model, split(x)...)
+    R, _, _, gradient = NE._covariance_matrices(prepared, split, x, eachindex(x),
+        1e-3, :r, lp, prepared.subjects, model, nothing)
+    return (; R, gradient)
+end
+
 @testset "Louis's identity: nested occasions against the exact information" begin
     # Eight subjects of 10–60 occasions at the exact maximum. The posterior is
     # Gaussian and the variances are well informed, so 2000 draws give R within
@@ -83,13 +97,16 @@ end
     # on it, and this one is −‖x‖²/(2·2²).
     prior_model = growth_model(prior_sd = 2.0)
     short = LouisInformation(draws = 200, burnin = 50)
-    plain = covariance_step(model, fit.theta, fit.sigma, fit.omega; method = :r,
-        approximation = short, rng = Xoshiro(3))
-    with_prior = covariance_step(prior_model, fit.theta, fit.sigma, fit.omega; method = :r,
-        approximation = short, rng = Xoshiro(3))
-    @test with_prior.objective == :MAP
+    # The Monte Carlo error cancels in the differences (to 1e-9 for each of 20
+    # seeds), also where 200 draws leave R itself indefinite (8 of those 20).
+    plain = louis_information(model, x̂, short, Xoshiro(3))
+    with_prior = louis_information(prior_model, x̂, short, Xoshiro(3))
     @test with_prior.R - plain.R ≈ I(6) / 4 atol = 1e-6
     @test with_prior.gradient - plain.gradient ≈ -x̂ / 4 atol = 1e-6
+    posterior = covariance_step(prior_model, fit.theta, fit.sigma, fit.omega;
+        method = :s, approximation = short, rng = Xoshiro(3))
+    @test posterior.objective == :MAP
+    @test posterior.gradient ≈ with_prior.gradient
 end
 
 @testset "Louis's identity: nlmixr2 SAEM \"sa\" oracle on theophylline" begin
