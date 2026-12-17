@@ -24,21 +24,7 @@ export θ_SIM, σ_SIM, Ω_SIM, simulated_model, θ_THEOPH, σ_THEOPH, Ω_THEOPH,
     occasions_exact_nested, occasions_unit_posterior, DoubleWell, SteepWell, GradientOnly,
     SparseDeclared, NestedWells, nested_wells, QuadraticEta, occasions_pattern, occasions_sparse, OccasionsBlocks, PoissonOccasions,
     poisson_model, poisson_sparse, poisson_exact, LinearIntegrated, Lockstep,
-    gradient_batches, BoundedFirst, louis_information
-
-# These fixtures estimate every coordinate. Read Louis's information and score
-# before covariance_step tries to invert the noisy information matrix.
-function louis_information(model, x, approximation::LouisInformation, rng)
-    layout = nlme_layout(model)
-    nθ = layout.ntheta
-    nθσ = nθ + layout.nsigma
-    split(y) = (y[1:nθ], y[nθ+1:nθσ], y[nθσ+1:end])
-    prepared = NE._prepare_marginal(approximation, model, split(x)..., nothing, nothing, rng)
-    lp = population_logprior(model, split(x)...)
-    R, _, _, gradient = NE._covariance_matrices(prepared, split, x, eachindex(x),
-        1e-3, :r, lp, prepared.subjects, model, nothing)
-    return (; R, gradient)
-end
+    gradient_batches, BoundedFirst
 
 # The promised configuration: Enzyme reverse mode with static activity analysis (DI
 # selects forward-over-reverse for Hessians of `AutoEnzyme()`). The package's own

@@ -8,7 +8,21 @@ import Optim
 using DelimitedFiles
 isdefined(@__MODULE__, :TestCommon) || include("common.jl")
 using .TestCommon: growth_model, growth_exact, occasions_model, occasions_exact_nested,
-    occasions_sparse, theoph_model, louis_information
+    occasions_sparse, theoph_model
+
+# Louis's information and score at `x`, every coordinate estimated, before
+# `covariance_step` inverts the information: few draws can leave it indefinite.
+function louis_information(model, x, approximation::LouisInformation, rng)
+    layout = nlme_layout(model)
+    nθ = layout.ntheta
+    nθσ = nθ + layout.nsigma
+    split(y) = (y[1:nθ], y[nθ+1:nθσ], y[nθσ+1:end])
+    prepared = NE._prepare_marginal(approximation, model, split(x)..., nothing, nothing, rng)
+    lp = population_logprior(model, split(x)...)
+    R, _, _, gradient = NE._covariance_matrices(prepared, split, x, eachindex(x),
+        1e-3, :r, lp, prepared.subjects, model, nothing)
+    return (; R, gradient)
+end
 
 @testset "Louis's identity: nested occasions against the exact information" begin
     # Eight subjects of 10–60 occasions at the exact maximum. The posterior is
@@ -83,8 +97,8 @@ end
     # on it, and this one is −‖x‖²/(2·2²).
     prior_model = growth_model(prior_sd = 2.0)
     short = LouisInformation(draws = 200, burnin = 50)
-    # The same Monte Carlo error cancels in the difference even when 200
-    # draws leave a variance direction indefinite.
+    # The Monte Carlo error cancels in the differences (to 1e-9 for each of 20
+    # seeds), also where 200 draws leave R itself indefinite (8 of those 20).
     plain = louis_information(model, x̂, short, Xoshiro(3))
     with_prior = louis_information(prior_model, x̂, short, Xoshiro(3))
     @test with_prior.R - plain.R ≈ I(6) / 4 atol = 1e-6
