@@ -14,13 +14,9 @@
 #
 #   julia --project=<env> --threads=<T> bench/saem_threads_vs_lockstep_brm.jl \
 #       <units> <rows> <output> [<round pairs> <start pairs> <fit pairs>]
-using BayesianRegressionModels, ReactiveKernels, ReactiveKernelsPPL, Enzyme
-using DifferentiationInterface: AutoEnzyme
-using NLMEEstimation, LinearAlgebra, Printf, Random, Statistics
+include("brm_setup.jl")
+using Statistics
 import NLMEEstimation as NE
-# BRM's estimator route needs its fitting packages loaded.
-import KLU, Krylov, KrylovKit, LimitedLDLFactorizations, MCMCDiagnosticTools, MUMPS
-import SelectedInversion, SparseMatrixColorings
 
 const UNITS, ROWS = parse(Int, ARGS[1]), parse(Int, ARGS[2])
 const OUTPUT = open(ARGS[3], "a")

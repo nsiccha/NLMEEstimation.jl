@@ -19,6 +19,7 @@ sources = [
     ("Treebars", "https://github.com/nsiccha/Treebars.jl.git", "7426b9c8dc914d767c28ff22f1f75631f3afc41d"),
 ]
 
+paths = String[]
 for (name, url, sha) in sources
     dir = joinpath(root, name)
     if !ispath(dir)
@@ -31,19 +32,11 @@ for (name, url, sha) in sources
         got == sha || error("$dir is at $got; expected $sha. Choose another dependency directory.")
         isempty(readchomp(`git -C $dir status --porcelain`)) || error("$dir has local changes")
     end
+    push!(paths, dir)
 end
 
-rk = joinpath(root, "ReactiveKernels")
-paths = [
-    joinpath(root, "BayesianRegressionModels"),
-    joinpath(root, "NLMEEstimation"),
-    rk,
-    joinpath(rk, "packages", "ReactiveKernelsDistributionKernels"),
-    joinpath(root, "ReactiveKernelsPPL"),
-    joinpath(root, "StanBlocks"),
-    joinpath(root, "Treebars"),
-    joinpath(root, "WarmupHMC"),
-]
+# The distribution kernels share the ReactiveKernels checkout.
+push!(paths, joinpath(root, "ReactiveKernels", "packages", "ReactiveKernelsDistributionKernels"))
 
 Pkg.activate(@__DIR__)
 Pkg.develop(Pkg.PackageSpec[Pkg.PackageSpec(path=path) for path in paths])
