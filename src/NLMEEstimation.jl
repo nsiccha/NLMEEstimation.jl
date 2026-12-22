@@ -81,6 +81,7 @@ export saem, saem_population_gradient_style, SAEMOptions, SAEMResult, RaggedSAEM
 
 include("layout.jl")
 include("protocol.jl")
+include("inputs.jl")
 include("re_prior.jl")
 include("sparse_curvature.jl")
 include("matrixfree_curvature.jl")

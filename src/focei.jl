@@ -134,13 +134,11 @@ function _focei_evaluate(model, θ, σ, ω, subjects, η0, interaction, ebe_meth
             sum(log, diag(factor.L)))
     end
     ll = sum(terms; init = zero(T))
-    lp = population_logprior(model, θ, σ, ω)
-    lp === nothing || lp isa Real || throw(ArgumentError(
-        "population_logprior must return a real log density or nothing"))
-    active = lp !== nothing
-    lp = active ? lp : zero(ll)
+    lp = _checked_logprior(model, θ, σ, ω)
+    objective = _objective(lp)
+    lp = something(lp, zero(ll))
     return FOCEEvaluation(ebes.subjects, ll, terms, ll + lp, lp, -2(ll + lp),
-        active ? :MAP : :ML, active ? population_prior_provenance(model) : nothing,
+        objective, objective === :MAP ? population_prior_provenance(model) : nothing,
         ebes, curvatures)
 end
 
@@ -177,13 +175,11 @@ function focei(model, θ0::AbstractVector, σ0::AbstractVector, ω0::AbstractVec
         progress = nothing)
     layout = nlme_layout(model)
     _require_focei_layout(layout)
-    _check_length("θ", θ0, layout.ntheta)
-    _check_length("σ", σ0, layout.nsigma)
-    _check_length("ω", ω0, nomega(layout))
+    _check_point(layout, θ0, σ0, ω0)
     constraints = _checked_omega_constraints(model, layout, ω0)
     options.maxeval > 0 || throw(ArgumentError("maxeval must be positive"))
     0 < options.rhoend < options.rhobeg || throw(ArgumentError("require 0 < rhoend < rhobeg"))
-    subjects = subjects === nothing ? collect(1:nsubjects(model)) : collect(Int, subjects)
+    subjects = _subject_ids(layout, model, subjects)
     nθσ = layout.ntheta + layout.nsigma
     # The search vector holds θ, σ and the free Ω coordinates (`_free_omega`).
     x0 = Float64.(vcat(θ0, σ0, _free_omega(constraints, ω0)))

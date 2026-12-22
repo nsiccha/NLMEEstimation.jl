@@ -97,7 +97,7 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
         "check_protocol(...; threads = true) needs several threads; start Julia with `-t <n>`"))
     layout isa Union{NLMELayout, RaggedNLMELayout} || violation(
         "nlme_layout returned a $(typeof(layout)); expected an NLMELayout or a RaggedNLMELayout")
-    _check_layout_subjects(violation, layout, n)
+    _check_layout_subjects(layout, n; fail = violation)
     evaluation_style(model) isa EvaluationStyle ||
         violation("evaluation_style returned $(repr(evaluation_style(model))); expected an EvaluationStyle")
     saem_population_gradient_style(model) isa EvaluationStyle ||
@@ -163,11 +163,6 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
     threads && _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H)
     return true
 end
-
-_check_layout_subjects(violation, ::NLMELayout, n) = nothing
-_check_layout_subjects(violation, layout::RaggedNLMELayout, n) =
-    length(layout.subject_families) == n || violation(
-        "the layout lists $(length(layout.subject_families)) subjects; nsubjects returned $n")
 
 # A batch's size as a violation reports it: the matrix's, or each subject's length.
 _batch_shape(X::AbstractMatrix) = size(X)

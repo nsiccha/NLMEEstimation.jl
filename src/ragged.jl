@@ -2,15 +2,6 @@
 # keeps each subject's η compact; families carry one covariance shared by all
 # their instances, including repeated instances within a subject.
 
-function _ragged_validate_batch(layout::RaggedNLMELayout, subjects, H)
-    length(H) == length(subjects) || throw(DimensionMismatch(
-        "η batch has $(length(H)) vectors for $(length(subjects)) subjects"))
-    for (k, i) in enumerate(subjects)
-        _check_length("subject $i η", H[k], neta(layout, i))
-    end
-    return nothing
-end
-
 function _complete_values(model, subjects, θ, σ, prior::RaggedNormalREPrior, H)
     ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, H)
     length(ℓ) == length(subjects) || throw(DimensionMismatch(
@@ -45,24 +36,6 @@ function _model_complete_hessians(model, subjects, θ, σ, prior::RaggedNormalRE
     end for (k, i) in enumerate(subjects)]
 end
 
-function _ragged_start(::Nothing, layout, subjects)
-    return [zeros(neta(layout, i)) for i in subjects]
-end
-function _ragged_start(H::AbstractVector{<:AbstractVector}, layout, subjects)
-    _ragged_validate_batch(layout, subjects, H)
-    return [Float64.(h) for h in H]
-end
-function _ragged_start(result::RaggedEBEResult, layout, subjects)
-    indices = [begin
-        k = findfirst(==(i), result.subjects)
-        k === nothing && throw(ArgumentError("η0 has no mode for subject $i"))
-        k
-    end for i in subjects]
-    return _ragged_start(result.modes[indices], layout, subjects)
-end
-_ragged_start(η0, layout, subjects) = throw(ArgumentError(
-    "ragged η0 must be nothing, a vector of subject vectors, or a RaggedEBEResult"))
-
 _prior_eltype(::RaggedNormalREPrior{T}) where {T} = T
 
 # Block diagonal: one family factor per block instance. Dense, for the solver
@@ -75,40 +48,6 @@ function _prior_factor(p::_RaggedSubjectPrior{T}) where {T}
         L[r, r] = p.prior.cholesky_factors[family]
     end
     return LowerTriangular(L)
-end
-
-function _empirical_bayes(layout::RaggedNLMELayout, model, θ, σ, ω, subjects, η0,
-        method::EBEMethod, opt::EBEOptions, require_convergence, progress)
-    length(layout.subject_families) == nsubjects(model) || throw(DimensionMismatch(
-        "ragged layout has $(length(layout.subject_families)) subjects; model has $(nsubjects(model))"))
-    _check_length("θ", θ, layout.ntheta)
-    _check_length("σ", σ, layout.nsigma)
-    _check_length("ω", ω, nomega(layout))
-    ids = subjects === nothing ? collect(1:nsubjects(model)) : collect(Int, subjects)
-    !isempty(ids) && allunique(ids) && all(i -> 1 <= i <= nsubjects(model), ids) ||
-        throw(ArgumentError("subjects must be distinct valid model subject indices"))
-    H = _ragged_start(η0, layout, ids)
-    result = _ebe_lockstep(method, model, ids, θ, σ, RaggedNormalREPrior(layout, ω), H, opt,
-        progress)
-    bad = ids[.!result.converged]
-    require_convergence && !isempty(bad) && throw(EBEConvergenceError(bad, result))
-    return result
-end
-
-function _saem_mu_trait(model, subjects, layout::RaggedNLMELayout)
-    mr = mu_referencing(model)
-    if mr === nothing
-        return Int[], [zeros(neta(layout, i), 0) for i in subjects]
-    end
-    length(mr.design) == nsubjects(model) || throw(DimensionMismatch(
-        "mu_referencing has $(length(mr.design)) designs for $(nsubjects(model)) subjects"))
-    allunique(mr.theta_indices) && all(i -> 1 <= i <= layout.ntheta, mr.theta_indices) ||
-        throw(ArgumentError("mu_referencing has invalid theta_indices"))
-    for i in subjects
-        size(mr.design[i]) == (neta(layout, i), length(mr.theta_indices)) ||
-            throw(DimensionMismatch("mu_referencing design[$i] has size $(size(mr.design[i]))"))
-    end
-    return mr.theta_indices, [mr.design[i] for i in subjects]
 end
 
 _saem_phi(H::AbstractVector{<:AbstractVector}, θ, indices, design) =
@@ -358,12 +297,6 @@ _saem_closed_form_mstep(layout::RaggedNLMELayout, θ, Ω, indices, design, mean_
         floor, subjects, constraints; require_instances, identified)
 
 # The ragged parts of `_saem`, which runs every kernel on both layouts.
-function _saem_check_subjects(layout::RaggedNLMELayout, model)
-    length(layout.subject_families) == nsubjects(model) || throw(DimensionMismatch(
-        "ragged layout has $(length(layout.subject_families)) subjects; model has $(nsubjects(model))"))
-    return nothing
-end
-_saem_start(layout::RaggedNLMELayout, η0, subjects) = _ragged_start(η0, layout, subjects)
 # The MH coordinate sweep has one scale per family coordinate.
 _saem_ncoordinates(layout::RaggedNLMELayout) = sum(layout.family_sizes)
 _saem_result(::RaggedNLMELayout, fields...) = RaggedSAEMResult(fields...)

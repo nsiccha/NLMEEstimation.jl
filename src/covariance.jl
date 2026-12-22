@@ -229,9 +229,7 @@ function covariance_step(model, θ::AbstractVector, σ::AbstractVector, ω::Abst
     isfinite(step) && step > 0 || throw(ArgumentError("step must be finite and positive"))
     layout = nlme_layout(model)
     nθ, nσ = layout.ntheta, layout.nsigma
-    _check_length("θ", θ, nθ)
-    _check_length("σ", σ, nσ)
-    _check_length("ω", ω, nomega(layout))
+    _check_point(layout, θ, σ, ω)
     constraints = _checked_omega_constraints(model, layout, ω)
     x̂ = Float64.(vcat(θ, σ, ω))
     # The estimated coordinates; `point_of` maps them back to [θ; σ; ω].
@@ -253,9 +251,7 @@ function _covariance_step(model, θ, σ, ω, subjects, η0, method, step, approx
     subject_ids = collect(Int, _marginal_subjects(prepared))
     point_of(y) = _point_from_coordinates(constraints, y, nθ + nσ)
     split(y) = (x = point_of(y); (x[1:nθ], x[nθ+1:nθ+nσ], x[nθ+nσ+1:end]))
-    lp0 = population_logprior(model, split(ŷ)...)
-    lp0 === nothing || lp0 isa Real || throw(ArgumentError(
-        "population_logprior must return a real log density or nothing"))
+    lp0 = _checked_logprior(model, split(ŷ)...)
     p = length(free)
     count, label = _covariance_progress(prepared, method, p)
     R, S, G, gradient, h, evaluations = with_progress(progress, count;
@@ -265,7 +261,7 @@ function _covariance_step(model, θ, σ, ω, subjects, η0, method, step, approx
     end
     covariance = _covariance_from(Val(method), R, S, G, gradient, names)
     return CovarianceResult(subject_ids, x̂, ŷ, free, names, method, approximation,
-        lp0 === nothing ? :ML : :MAP, covariance, sqrt.(diag(covariance)), R, S,
+        _objective(lp0), covariance, sqrt.(diag(covariance)), R, S,
         gradient, G, h, evaluations, constraints)
 end
 

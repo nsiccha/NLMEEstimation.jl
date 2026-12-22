@@ -103,9 +103,7 @@ function _residual_diagnostics(model, θ, σ, ω, subjects, η0, replicates, rng
         "residual_diagnostics requires observation_model(model) = GaussianObservations()"))
     replicates >= 0 || throw(ArgumentError("replicates must be nonnegative"))
     layout = nlme_layout(model)
-    _check_length("θ", θ, layout.ntheta)
-    _check_length("σ", σ, layout.nsigma)
-    _check_length("ω", ω, nomega(layout))
+    _check_point(layout, θ, σ, ω)
     ebe = _smooth_modes(_run_empirical_bayes(model, θ, σ, ω, subjects, η0, default_ebe_method(model),
         ebe_options, true, progress, false), "residual_diagnostics (CPRED and CWRES linearize at the mode)")
     ids = collect(Int, ebe.subjects)

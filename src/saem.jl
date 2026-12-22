@@ -898,15 +898,16 @@ end
 function _saem_mu_trait(model, subjects, layout)
     mr = mu_referencing(model)
     if mr === nothing
-        return Int[], [zeros(neta(layout), 0) for _ in subjects]
+        return Int[], [zeros(_subject_neta(layout, i), 0) for i in subjects]
     end
     length(mr.design) == nsubjects(model) || throw(DimensionMismatch(
         "mu_referencing has $(length(mr.design)) designs for $(nsubjects(model)) subjects"))
     allunique(mr.theta_indices) && all(i -> 1 <= i <= layout.ntheta, mr.theta_indices) ||
         throw(ArgumentError("mu_referencing has invalid theta_indices"))
     for i in subjects
-        size(mr.design[i]) == (neta(layout), length(mr.theta_indices)) || throw(DimensionMismatch(
-            "mu_referencing design[$i] has size $(size(mr.design[i]))"))
+        expected = (_subject_neta(layout, i), length(mr.theta_indices))
+        size(mr.design[i]) == expected || throw(DimensionMismatch(
+            "mu_referencing design[$i] has size $(size(mr.design[i])); expected $expected"))
     end
     return mr.theta_indices, [mr.design[i] for i in subjects]
 end
@@ -2067,13 +2068,6 @@ function saem(model, θ0::AbstractVector, σ0::AbstractVector, ω0::AbstractVect
 end
 
 # The equal-size parts of `_saem`; `src/ragged.jl` has the ragged ones.
-_saem_check_subjects(::NLMELayout, model) = nothing
-function _saem_start(layout::NLMELayout, η0, subjects)
-    H = η0 === nothing ? zeros(neta(layout), length(subjects)) : Matrix{Float64}(η0)
-    size(H) == (neta(layout), length(subjects)) || throw(DimensionMismatch(
-        "η0 has size $(size(H)); expected ($(neta(layout)), $(length(subjects)))"))
-    return H
-end
 _saem_statistics(layout::NLMELayout, subjects, H) =
     (zeros(neta(layout), length(subjects)), zeros(neta(layout), neta(layout), length(subjects)))
 _saem_ncoordinates(layout::NLMELayout) = neta(layout)
@@ -2088,14 +2082,9 @@ function _saem(layout, model, θ0, σ0, ω0, rng, subjects, η0, options, kernel
     _saem_check_options(options; schedule = integrated != _families(layout))
     kernel isa WarmupHMCNUTS && (_saem_check_nuts(kernel); _saem_check_threads(kernel, model))
     kernel isa DualAveragingMALA && _saem_check_mala(kernel)
-    _saem_check_subjects(layout, model)
-    _check_length("θ", θ0, layout.ntheta)
-    _check_length("σ", σ0, layout.nsigma)
-    _check_length("ω", ω0, nomega(layout))
+    _check_point(layout, θ0, σ0, ω0)
     constraints = _checked_omega_constraints(model, layout, ω0)
-    ids = subjects === nothing ? collect(1:nsubjects(model)) : collect(Int, subjects)
-    !isempty(ids) && allunique(ids) && all(i -> 1 <= i <= nsubjects(model), ids) ||
-        throw(ArgumentError("subjects must be distinct valid model subject indices"))
+    ids = _subject_ids(layout, model, subjects)
     indices, design = _saem_mu_trait(model, ids, layout)
     θ, σ = Float64.(θ0), Float64.(σ0)
     ω, raised = _saem_floored_start(layout, constraints, Float64.(ω0), options.omega_floor)
@@ -2105,9 +2094,7 @@ function _saem(layout, model, θ0, σ0, ω0, rng, subjects, η0, options, kernel
         " raised to the floor, as every M-step leaves Ω. A start variance far below the " *
         "floor, such as one a maximum a posteriori point collapsed, gives the first " *
         "iterations' chains a target they cannot sample."
-    initial_lp = population_logprior(model, θ, σ, ω)
-    initial_lp === nothing || initial_lp isa Real || throw(ArgumentError(
-        "population_logprior must return a real log density or nothing"))
+    initial_lp = _checked_logprior(model, θ, σ, ω)
     map_objective = initial_lp !== nothing
     map_objective && !isfinite(initial_lp) && throw(DomainError(initial_lp,
         "SAEM initial population log prior must be finite"))
@@ -2118,7 +2105,7 @@ function _saem(layout, model, θ0, σ0, ω0, rng, subjects, η0, options, kernel
     end
     identified = _saem_identified(design, indices)
     map_objective || _saem_require_identified(model, indices, identified)
-    H = _saem_start(layout, η0, ids)
+    H = _eta_state(Float64, _starting_batch(layout, η0, ids))
     free = [i for i in 1:(layout.ntheta + layout.nsigma) if i > layout.ntheta || !(i in indices)]
     # With integrated families the kernels run on the view of the sampled entries
     # (`emodel`, chain subjects `eids`, their prior and states `eH`), and every
