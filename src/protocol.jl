@@ -425,8 +425,7 @@ laplace_marginals_and_gradient(model, subjects, θ, σ, ω, H) =
     laplace_conditionals_and_population_gradient(model, _families(nlme_layout(model)),
         subjects, θ, σ, ω, H)
 
-_families(layout::NLMELayout) = collect(eachindex(layout.eta_blocks))
-_families(layout::RaggedNLMELayout) = collect(eachindex(layout.family_sizes))
+_families(layout) = collect(eachindex(_omega_family_sizes(layout)))
 
 """
     integrated_families(model) -> Vector{Int}

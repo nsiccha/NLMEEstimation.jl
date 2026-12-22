@@ -285,8 +285,7 @@ function _focei_free_indices(c::_OmegaConstraints, free, nθσ, nω, n)
             cursor += length(r)
         else
             append!(position, zeros(Int, length(r)))
-            width = fam.fully_fixed ? 0 :
-                count(!, fam.sd_fixed) + (fam.correlation_fixed ? 0 : length(fam.m))
+            width = _family_free_width(fam, length(fam.sd_fixed))
             append!(partial, (cursor + 1):(cursor + width))
             cursor += width
         end

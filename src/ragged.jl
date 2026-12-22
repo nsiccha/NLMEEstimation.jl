@@ -93,51 +93,6 @@ function _saem_moments!(mean_phi::AbstractVector{<:AbstractVector}, second_phi, 
     return nothing
 end
 
-function _ragged_sample_prior(rng, prior::RaggedNormalREPrior, i)
-    η = zeros(Float64, neta(prior.layout, i))
-    for (family, r) in _ragged_subject_blocks(prior.layout, i)
-        η[r] = prior.cholesky_factors[family] * randn(rng, length(r))
-    end
-    return η
-end
-
-_saem_prior_draw(rng, prior::RaggedNormalREPrior, i) = _ragged_sample_prior(rng, prior, i)
-
-function _saem_mh_round!(rng, model, subjects, θ, σ, prior::RaggedNormalREPrior,
-        H::AbstractVector{<:AbstractVector}, ℓ, scale, component_scales)
-    n = length(subjects)
-    proposal = [_ragged_sample_prior(rng, prior, i) for i in subjects]
-    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-    length(proposed_ℓ) == n && all(x -> !isnan(x) && x != Inf, proposed_ℓ) ||
-        throw(DomainError(proposed_ℓ, "prior MH proposal returned invalid densities"))
-    prior_accepted = 0
-    for k in 1:n
-        if log(rand(rng)) < proposed_ℓ[k] - ℓ[k]
-            H[k] = proposal[k]
-            ℓ[k] = proposed_ℓ[k]
-            prior_accepted += 1
-        end
-    end
-    proposal = [H[k] + scale * _ragged_sample_prior(rng, prior, i)
-        for (k, i) in enumerate(subjects)]
-    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-    length(proposed_ℓ) == n && all(x -> !isnan(x) && x != Inf, proposed_ℓ) ||
-        throw(DomainError(proposed_ℓ, "random-walk MH proposal returned invalid densities"))
-    rw_accepted = 0
-    for (k, i) in enumerate(subjects)
-        ratio = proposed_ℓ[k] - ℓ[k] + re_logprior(prior, i, proposal[k]) -
-            re_logprior(prior, i, H[k])
-        if log(rand(rng)) < ratio
-            H[k] = proposal[k]
-            ℓ[k] = proposed_ℓ[k]
-            rw_accepted += 1
-        end
-    end
-    component_accepted, component_proposed = _saem_mh_component_sweep!(rng, model,
-        subjects, θ, σ, prior, H, ℓ, component_scales)
-    return prior_accepted, rw_accepted, component_accepted, component_proposed
-end
-
 # The coordinate sweep of a ragged layout has one scale per family coordinate,
 # shared by every instance of the family (coordinate `r` of family `f` is entry
 # `sum(family_sizes[1:f-1]) + r`). Each proposal moves that coordinate in all of
@@ -161,21 +116,9 @@ function _saem_mh_component_sweep!(rng, model, subjects, θ, σ,
                 end
                 η
             end
-            proposed_ℓ = _proposal_loglikelihoods(model, subjects[members], θ, σ, proposal)
-            length(proposed_ℓ) == length(members) &&
-                all(x -> !isnan(x) && x != Inf, proposed_ℓ) || throw(DomainError(proposed_ℓ,
-                    "coordinate random-walk MH proposal returned invalid densities"))
-            for (j, k) in enumerate(members)
-                i = subjects[k]
-                ratio = proposed_ℓ[j] - ℓ[k] + re_logprior(prior, i, proposal[j]) -
-                    re_logprior(prior, i, H[k])
-                if log(rand(rng)) < ratio
-                    H[k] = proposal[j]
-                    ℓ[k] = proposed_ℓ[j]
-                    accepted[c] += 1
-                end
-            end
-            proposed[c] += length(members)
+            accepted[c] = _saem_mh_step!(rng, "coordinate random-walk", model,
+                subjects[members], θ, σ, prior, H, ℓ, proposal, members)
+            proposed[c] = length(members)
         end
     end
     return accepted, proposed

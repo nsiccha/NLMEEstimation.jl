@@ -390,13 +390,12 @@ sampling or quadrature points; an interrupt raises `Treebars.ProgressInterrupted
 function marginal_loglikelihood(model, fit::Union{SAEMResult, RaggedSAEMResult};
         nobs = nothing, kwargs...)
     return marginal_loglikelihood(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.subjects, η0 = fit.eta, nobs, kwargs...)
+        _fit_start(fit)..., nobs, kwargs...)
 end
 
 function marginal_loglikelihood(model, fit::FOCEResult; nobs = nothing, kwargs...)
     return marginal_loglikelihood(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.ebes.subjects, η0 = fit.ebes, nparameters = length(fit.free),
-        nobs, kwargs...)
+        _fit_start(fit)..., nparameters = length(fit.free), nobs, kwargs...)
 end
 
 # Laplace where a ragged subject's η Hessians are cheap: importance sampling's

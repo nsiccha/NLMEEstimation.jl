@@ -245,19 +245,11 @@ end
 # differences of its values (it costs no model evaluations).
 function _louis_prior_derivatives(model, split, ŷ, h)
     lp(y) = Float64(population_logprior(model, split(y)...))
-    p = length(ŷ)
-    center = lp(ŷ)
-    gradient = [(lp(_louis_shift(ŷ, j, h[j])) - lp(_louis_shift(ŷ, j, -h[j]))) / (2h[j])
-        for j in 1:p]
-    curvature = zeros(p, p)
-    for j in 1:p
-        curvature[j, j] = -(lp(_louis_shift(ŷ, j, h[j])) - 2center +
-            lp(_louis_shift(ŷ, j, -h[j]))) / h[j]^2
-        for k in 1:j-1
-            corner(a, b) = lp(_louis_shift(_louis_shift(ŷ, j, a * h[j]), k, b * h[k]))
-            curvature[j, k] = curvature[k, j] = -(corner(1, 1) - corner(1, -1) -
-                corner(-1, 1) + corner(-1, -1)) / (4h[j] * h[k])
-        end
+    plus = [lp(_louis_shift(ŷ, j, h[j])) for j in eachindex(ŷ)]
+    minus = [lp(_louis_shift(ŷ, j, -h[j])) for j in eachindex(ŷ)]
+    gradient = (plus .- minus) ./ (2 .* h)
+    curvature = _second_differences(lp(ŷ), plus, minus, h) do j, a, k, b
+        lp(_louis_shift(_louis_shift(ŷ, j, a * h[j]), k, b * h[k]))
     end
     return gradient, curvature
 end

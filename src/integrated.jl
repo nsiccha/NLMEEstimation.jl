@@ -20,9 +20,6 @@ _subject_blocks(layout::NLMELayout, i) =
     [b => r for (b, r) in enumerate(first(_block_ranges(layout)))]
 _subject_blocks(layout::RaggedNLMELayout, i) = _ragged_subject_blocks(layout, i)
 
-_family_omega_ranges(layout::NLMELayout) = last(_block_ranges(layout))
-_family_omega_ranges(layout::RaggedNLMELayout) = _ragged_family_ranges(layout)
-
 # The part of `layout` made of `families`, for the subjects in `subjects` with an
 # instance of one: its own layout (families renumbered in order, the ragged one
 # over the covered subjects only), the positions in `subjects` of the subjects
@@ -35,7 +32,7 @@ function _restriction(layout::NLMELayout, families, subjects)
     slots = reduce(vcat, [collect(ranges[f]) for f in families])
     return (layout = NLMELayout(layout.ntheta, layout.nsigma, layout.eta_blocks[families]),
         positions = collect(eachindex(subjects)), slots = [slots for _ in subjects],
-        omega = reduce(vcat, [collect(r) for r in _family_omega_ranges(layout)[families]]))
+        omega = reduce(vcat, [collect(r) for r in _omega_family_ranges(layout)[families]]))
 end
 function _restriction(layout::RaggedNLMELayout, families, subjects)
     has(i) = any(in(families), layout.subject_families[i])
@@ -51,7 +48,7 @@ function _restriction(layout::RaggedNLMELayout, families, subjects)
     slots = [reduce(vcat, [collect(r) for (f, r) in _subject_blocks(layout, subjects[k])
         if f in families]) for k in positions]
     return (layout = restricted, positions = positions, slots = slots,
-        omega = reduce(vcat, [collect(r) for r in _family_omega_ranges(layout)[present]]))
+        omega = reduce(vcat, [collect(r) for r in _omega_family_ranges(layout)[present]]))
 end
 
 # How an SAEM fit splits each subject's η: `sampled` is the restriction to the

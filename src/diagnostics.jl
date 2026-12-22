@@ -78,14 +78,10 @@ observations; `replicates = 0` skips the simulation.
 with the subject modes and a `Simulated replicates` counter; an interrupt raises
 `Treebars.ProgressInterrupted`.
 """
-function residual_diagnostics(model, fit::FOCEResult; kwargs...)
-    return residual_diagnostics(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.ebes.subjects, η0 = fit.ebes, kwargs...)
-end
-
-function residual_diagnostics(model, fit::Union{SAEMResult, RaggedSAEMResult}; kwargs...)
-    return residual_diagnostics(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.subjects, η0 = fit.eta, kwargs...)
+function residual_diagnostics(model, fit::Union{FOCEResult, SAEMResult, RaggedSAEMResult};
+        kwargs...)
+    return residual_diagnostics(model, fit.theta, fit.sigma, fit.omega; _fit_start(fit)...,
+        kwargs...)
 end
 
 function residual_diagnostics(model, θ::AbstractVector, σ::AbstractVector, ω::AbstractVector;

@@ -753,7 +753,6 @@ function _saem_nuts_round!(states, model, ids, θ, σ, prior, H, active = eachin
 end
 
 # MALA's `:hessian` metric: the inverse local curvature. The Hessian is taken only in
-# Initial covariance for a per-subject HMC warmup. The Hessian is taken only in
 # η_i; an indefinite local negative Hessian is regularized before inversion.
 # Without η Hessians it is the prior covariance of subject i, or its diagonal.
 # A model that declares `eta_hessian_sparsity` gives a sparse Hessian, so the
@@ -815,38 +814,47 @@ end
 _saem_active(rng, n, ::Nothing) = Base.OneTo(n)
 _saem_active(rng, n, batch::Int) = sort!(randperm(rng, n)[1:batch])
 
+# One Metropolis–Hastings step: the chain at each of `positions` (every chain by
+# default) moves to its entry of `proposal` or stays. A random-walk proposal is
+# symmetric, so its ratio takes the densities of `prior`; a proposal drawn from the
+# prior cancels them, so it passes `nothing`. Returns the number of chains that moved.
+function _saem_mh_step!(rng, what, model, subjects, θ, σ, prior, H, ℓ, proposal,
+        positions = eachindex(subjects))
+    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
+    length(proposed_ℓ) == length(subjects) || throw(DimensionMismatch(
+        "$what MH proposal returned $(length(proposed_ℓ)) log densities for $(length(subjects)) subjects"))
+    all(x -> !isnan(x) && x != Inf, proposed_ℓ) || throw(DomainError(proposed_ℓ,
+        "$what MH proposal returned NaN or +Inf log density"))
+    accepted = 0
+    for (j, k) in enumerate(positions)
+        logratio = proposed_ℓ[j] - ℓ[k]
+        if prior !== nothing
+            p = _subject_prior(prior, subjects[j])
+            logratio = logratio + re_logprior(p, _column(proposal, j)) - re_logprior(p, _column(H, k))
+        end
+        if log(rand(rng)) < logratio
+            _set_column!(H, k, _column(proposal, j))
+            ℓ[k] = proposed_ℓ[j]
+            accepted += 1
+        end
+    end
+    return accepted
+end
+
+# One draw from each subject's random-effect prior, in the layout's η storage. An
+# equal-size layout draws one matrix of normals, a ragged one a vector per block, and
+# the two take different numbers from the generator.
+_saem_prior_draws(rng, prior::NormalREPrior, subjects) =
+    Matrix(prior.cholesky_factor * randn(rng, neta(prior), length(subjects)))
+_saem_prior_draws(rng, prior::RaggedNormalREPrior, subjects) =
+    [_draw_eta(rng, prior, i) for i in subjects]
+
 function _saem_mh_round!(rng, model, subjects, θ, σ, prior, H, ℓ, scale,
         component_scales)
-    m, n = size(H)
-    proposal = Matrix(prior.cholesky_factor * randn(rng, m, n))
-    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-    length(proposed_ℓ) == n || throw(DimensionMismatch("prior MH proposal returned $(length(proposed_ℓ)) log densities for $n subjects"))
-    all(x -> !isnan(x) && x != Inf, proposed_ℓ) || throw(DomainError(proposed_ℓ,
-        "prior MH proposal returned NaN or +Inf log density"))
-    prior_accepted = 0
-    for k in 1:n
-        # The prior is the independence proposal, so its density cancels.
-        if log(rand(rng)) < proposed_ℓ[k] - ℓ[k]
-            H[:, k] = proposal[:, k]
-            ℓ[k] = proposed_ℓ[k]
-            prior_accepted += 1
-        end
-    end
-    proposal = H + scale * (prior.cholesky_factor * randn(rng, m, n))
-    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-    length(proposed_ℓ) == n || throw(DimensionMismatch("random-walk MH proposal returned $(length(proposed_ℓ)) log densities for $n subjects"))
-    all(x -> !isnan(x) && x != Inf, proposed_ℓ) || throw(DomainError(proposed_ℓ,
-        "random-walk MH proposal returned NaN or +Inf log density"))
-    rw_accepted = 0
-    for k in 1:n
-        logratio = proposed_ℓ[k] - ℓ[k] +
-            re_logprior(prior, view(proposal, :, k)) - re_logprior(prior, view(H, :, k))
-        if log(rand(rng)) < logratio
-            H[:, k] = proposal[:, k]
-            ℓ[k] = proposed_ℓ[k]
-            rw_accepted += 1
-        end
-    end
+    prior_accepted = _saem_mh_step!(rng, "prior", model, subjects, θ, σ, nothing, H, ℓ,
+        _saem_prior_draws(rng, prior, subjects))
+    rw_accepted = _saem_mh_step!(rng, "random-walk", model, subjects, θ, σ, prior, H, ℓ,
+        H + scale * _saem_prior_draws(rng, prior, subjects))
     component_accepted, component_proposed = _saem_mh_component_sweep!(rng, model,
         subjects, θ, σ, prior, H, ℓ, component_scales)
     return prior_accepted, rw_accepted, component_accepted, component_proposed
@@ -862,19 +870,8 @@ function _saem_mh_component_sweep!(rng, model, subjects, θ, σ, prior, H, ℓ, 
     for c in 1:m
         proposal = copy(H)
         proposal[c, :] .+= (scales[c] * sd[c]) .* randn(rng, n)
-        proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-        length(proposed_ℓ) == n && all(x -> !isnan(x) && x != Inf, proposed_ℓ) ||
-            throw(DomainError(proposed_ℓ,
-                "coordinate random-walk MH proposal returned invalid densities"))
-        for k in 1:n
-            logratio = proposed_ℓ[k] - ℓ[k] +
-                re_logprior(prior, view(proposal, :, k)) - re_logprior(prior, view(H, :, k))
-            if log(rand(rng)) < logratio
-                H[:, k] = proposal[:, k]
-                ℓ[k] = proposed_ℓ[k]
-                accepted[c] += 1
-            end
-        end
+        accepted[c] = _saem_mh_step!(rng, "coordinate random-walk", model, subjects, θ, σ,
+            prior, H, ℓ, proposal)
     end
     return accepted, fill(n, m)
 end
@@ -947,9 +944,6 @@ function _saem_current_loglikelihoods(model, ids, θ, σ, H)
     return ℓ
 end
 
-_saem_prior_draw(rng, prior::NormalREPrior, i) =
-    prior.cholesky_factor * randn(rng, neta(prior))
-
 # The minibatch form of `_saem_current_loglikelihoods`, for the chains at
 # positions `active`, written into `ℓ[active]`. A minibatch population update
 # screens only its own batch's chains, so a chain drawn now can lie outside the
@@ -967,7 +961,7 @@ function _saem_batch_loglikelihoods!(rng, model, ids, θ, σ, prior, H, ℓ, act
     for _ in 1:10
         outside = [k for k in active if ℓ[k] == -Inf]
         isempty(outside) && break
-        proposal = _from_columns(H, [_saem_prior_draw(rng, prior, ids[k]) for k in outside])
+        proposal = _from_columns(H, [_draw_eta(rng, prior, ids[k]) for k in outside])
         proposed = _proposal_loglikelihoods(model, ids[outside], θ, σ, proposal)
         for (j, k) in enumerate(outside)
             isfinite(proposed[j]) || continue
@@ -1978,7 +1972,8 @@ _saem_stop_message(completed, options) =
          progress=nothing, integrated=integrated_families(model)) -> SAEMResult
 
 Estimate population parameters using MCMC stochastic approximation. Subject
-chains persist across iterations. The Gaussian random-effect prior supplies a
+chains persist across iterations, and start at `η0`: zeros by default, one vector
+per subject, an EBE result, or for an [`NLMELayout`](@ref) also a matrix. The Gaussian random-effect prior supplies a
 closed-form covariance M-step; [`MuReferencing`](@ref) also supplies the
 generalized-least-squares fixed-effect M-step. Remaining θ and σ coordinates
 use a first-order AD numerical M-step, which holds each chain's η fixed and so

@@ -200,16 +200,20 @@ gradients` counter over its `2p + 1` calls. An interrupt raises
 function covariance_step(model, fit::FOCEResult; approximation = FOCEApproximation(
             interaction = fit.options.interaction), kwargs...)
     return covariance_step(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.ebes.subjects, free = fit.free, η0 = fit.ebes,
-        approximation, kwargs...)
+        _fit_start(fit)..., free = fit.free, approximation, kwargs...)
 end
 
 function covariance_step(model, fit::Union{SAEMResult, RaggedSAEMResult};
         approximation = _default_saem_approximation(model, nlme_layout(model), observation_model(model)),
         kwargs...)
     return covariance_step(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.subjects, η0 = fit.eta, approximation, kwargs...)
+        _fit_start(fit)..., approximation, kwargs...)
 end
+
+# The subjects of a fit and the η its follow-up steps start from: a FOCE(I) fit's modes,
+# SAEM's last chain states.
+_fit_start(fit::FOCEResult) = (subjects = fit.ebes.subjects, η0 = fit.ebes)
+_fit_start(fit::Union{SAEMResult, RaggedSAEMResult}) = (subjects = fit.subjects, η0 = fit.eta)
 
 _default_saem_approximation(model, ::NLMELayout, ::GaussianObservations) = FOCEApproximation()
 # A ragged subject can carry thousands of nested effects. Importance sampling
@@ -326,19 +330,25 @@ function _objective_curvature(::AbstractVector, evaluate, shifted, center, plus,
 end
 
 function _objective_curvature(::Nothing, evaluate, shifted, center, plus, minus, h)
-    p = length(h)
     total((terms, lp)) = sum(terms) + lp
-    R = zeros(p, p)
+    return _second_differences((j, a, k, b) -> total(evaluate(shifted(((j, a), (k, b))))),
+        total(center), total.(plus), total.(minus), h)
+end
+
+# Minus the Hessian of a scalar function by central second differences: from its
+# value at the center, one step up and down each coordinate, and `corner(j, a, k, b)`,
+# its value `a` steps along coordinate j and `b` along k.
+function _second_differences(corner, center, plus, minus, h)
+    p = length(h)
+    C = zeros(p, p)
     for j in 1:p
-        R[j, j] = -(total(plus[j]) - 2total(center) + total(minus[j])) / h[j]^2
+        C[j, j] = -(plus[j] - 2center + minus[j]) / h[j]^2
         for k in 1:j-1
-            corners = [total(evaluate(shifted(((j, a), (k, b))))) for (a, b) in
-                ((1, 1), (1, -1), (-1, 1), (-1, -1))]
-            R[j, k] = R[k, j] = -(corners[1] - corners[2] - corners[3] + corners[4]) /
-                (4h[j] * h[k])
+            C[j, k] = C[k, j] = -(corner(j, 1, k, 1) - corner(j, 1, k, -1) -
+                corner(j, -1, k, 1) + corner(j, -1, k, -1)) / (4h[j] * h[k])
         end
     end
-    return R
+    return C
 end
 
 _point_from_coordinates(::Nothing, y, nθσ) = y
