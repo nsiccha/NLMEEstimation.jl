@@ -2,15 +2,6 @@
 # keeps each subject's η compact; families carry one covariance shared by all
 # their instances, including repeated instances within a subject.
 
-function _ragged_validate_batch(layout::RaggedNLMELayout, subjects, H)
-    length(H) == length(subjects) || throw(DimensionMismatch(
-        "η batch has $(length(H)) vectors for $(length(subjects)) subjects"))
-    for (k, i) in enumerate(subjects)
-        _check_length("subject $i η", H[k], neta(layout, i))
-    end
-    return nothing
-end
-
 function _complete_values(model, subjects, θ, σ, prior::RaggedNormalREPrior, H)
     ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, H)
     length(ℓ) == length(subjects) || throw(DimensionMismatch(
@@ -45,24 +36,6 @@ function _model_complete_hessians(model, subjects, θ, σ, prior::RaggedNormalRE
     end for (k, i) in enumerate(subjects)]
 end
 
-function _ragged_start(::Nothing, layout, subjects)
-    return [zeros(neta(layout, i)) for i in subjects]
-end
-function _ragged_start(H::AbstractVector{<:AbstractVector}, layout, subjects)
-    _ragged_validate_batch(layout, subjects, H)
-    return [Float64.(h) for h in H]
-end
-function _ragged_start(result::RaggedEBEResult, layout, subjects)
-    indices = [begin
-        k = findfirst(==(i), result.subjects)
-        k === nothing && throw(ArgumentError("η0 has no mode for subject $i"))
-        k
-    end for i in subjects]
-    return _ragged_start(result.modes[indices], layout, subjects)
-end
-_ragged_start(η0, layout, subjects) = throw(ArgumentError(
-    "ragged η0 must be nothing, a vector of subject vectors, or a RaggedEBEResult"))
-
 _prior_eltype(::RaggedNormalREPrior{T}) where {T} = T
 
 # Block diagonal: one family factor per block instance. Dense, for the solver
@@ -75,40 +48,6 @@ function _prior_factor(p::_RaggedSubjectPrior{T}) where {T}
         L[r, r] = p.prior.cholesky_factors[family]
     end
     return LowerTriangular(L)
-end
-
-function _empirical_bayes(layout::RaggedNLMELayout, model, θ, σ, ω, subjects, η0,
-        method::EBEMethod, opt::EBEOptions, require_convergence, progress)
-    length(layout.subject_families) == nsubjects(model) || throw(DimensionMismatch(
-        "ragged layout has $(length(layout.subject_families)) subjects; model has $(nsubjects(model))"))
-    _check_length("θ", θ, layout.ntheta)
-    _check_length("σ", σ, layout.nsigma)
-    _check_length("ω", ω, nomega(layout))
-    ids = subjects === nothing ? collect(1:nsubjects(model)) : collect(Int, subjects)
-    !isempty(ids) && allunique(ids) && all(i -> 1 <= i <= nsubjects(model), ids) ||
-        throw(ArgumentError("subjects must be distinct valid model subject indices"))
-    H = _ragged_start(η0, layout, ids)
-    result = _ebe_lockstep(method, model, ids, θ, σ, RaggedNormalREPrior(layout, ω), H, opt,
-        progress)
-    bad = ids[.!result.converged]
-    require_convergence && !isempty(bad) && throw(EBEConvergenceError(bad, result))
-    return result
-end
-
-function _saem_mu_trait(model, subjects, layout::RaggedNLMELayout)
-    mr = mu_referencing(model)
-    if mr === nothing
-        return Int[], [zeros(neta(layout, i), 0) for i in subjects]
-    end
-    length(mr.design) == nsubjects(model) || throw(DimensionMismatch(
-        "mu_referencing has $(length(mr.design)) designs for $(nsubjects(model)) subjects"))
-    allunique(mr.theta_indices) && all(i -> 1 <= i <= layout.ntheta, mr.theta_indices) ||
-        throw(ArgumentError("mu_referencing has invalid theta_indices"))
-    for i in subjects
-        size(mr.design[i]) == (neta(layout, i), length(mr.theta_indices)) ||
-            throw(DimensionMismatch("mu_referencing design[$i] has size $(size(mr.design[i]))"))
-    end
-    return mr.theta_indices, [mr.design[i] for i in subjects]
 end
 
 _saem_phi(H::AbstractVector{<:AbstractVector}, θ, indices, design) =
@@ -154,51 +93,6 @@ function _saem_moments!(mean_phi::AbstractVector{<:AbstractVector}, second_phi, 
     return nothing
 end
 
-function _ragged_sample_prior(rng, prior::RaggedNormalREPrior, i)
-    η = zeros(Float64, neta(prior.layout, i))
-    for (family, r) in _ragged_subject_blocks(prior.layout, i)
-        η[r] = prior.cholesky_factors[family] * randn(rng, length(r))
-    end
-    return η
-end
-
-_saem_prior_draw(rng, prior::RaggedNormalREPrior, i) = _ragged_sample_prior(rng, prior, i)
-
-function _saem_mh_round!(rng, model, subjects, θ, σ, prior::RaggedNormalREPrior,
-        H::AbstractVector{<:AbstractVector}, ℓ, scale, component_scales)
-    n = length(subjects)
-    proposal = [_ragged_sample_prior(rng, prior, i) for i in subjects]
-    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-    length(proposed_ℓ) == n && all(x -> !isnan(x) && x != Inf, proposed_ℓ) ||
-        throw(DomainError(proposed_ℓ, "prior MH proposal returned invalid densities"))
-    prior_accepted = 0
-    for k in 1:n
-        if log(rand(rng)) < proposed_ℓ[k] - ℓ[k]
-            H[k] = proposal[k]
-            ℓ[k] = proposed_ℓ[k]
-            prior_accepted += 1
-        end
-    end
-    proposal = [H[k] + scale * _ragged_sample_prior(rng, prior, i)
-        for (k, i) in enumerate(subjects)]
-    proposed_ℓ = _proposal_loglikelihoods(model, subjects, θ, σ, proposal)
-    length(proposed_ℓ) == n && all(x -> !isnan(x) && x != Inf, proposed_ℓ) ||
-        throw(DomainError(proposed_ℓ, "random-walk MH proposal returned invalid densities"))
-    rw_accepted = 0
-    for (k, i) in enumerate(subjects)
-        ratio = proposed_ℓ[k] - ℓ[k] + re_logprior(prior, i, proposal[k]) -
-            re_logprior(prior, i, H[k])
-        if log(rand(rng)) < ratio
-            H[k] = proposal[k]
-            ℓ[k] = proposed_ℓ[k]
-            rw_accepted += 1
-        end
-    end
-    component_accepted, component_proposed = _saem_mh_component_sweep!(rng, model,
-        subjects, θ, σ, prior, H, ℓ, component_scales)
-    return prior_accepted, rw_accepted, component_accepted, component_proposed
-end
-
 # The coordinate sweep of a ragged layout has one scale per family coordinate,
 # shared by every instance of the family (coordinate `r` of family `f` is entry
 # `sum(family_sizes[1:f-1]) + r`). Each proposal moves that coordinate in all of
@@ -222,21 +116,9 @@ function _saem_mh_component_sweep!(rng, model, subjects, θ, σ,
                 end
                 η
             end
-            proposed_ℓ = _proposal_loglikelihoods(model, subjects[members], θ, σ, proposal)
-            length(proposed_ℓ) == length(members) &&
-                all(x -> !isnan(x) && x != Inf, proposed_ℓ) || throw(DomainError(proposed_ℓ,
-                    "coordinate random-walk MH proposal returned invalid densities"))
-            for (j, k) in enumerate(members)
-                i = subjects[k]
-                ratio = proposed_ℓ[j] - ℓ[k] + re_logprior(prior, i, proposal[j]) -
-                    re_logprior(prior, i, H[k])
-                if log(rand(rng)) < ratio
-                    H[k] = proposal[j]
-                    ℓ[k] = proposed_ℓ[j]
-                    accepted[c] += 1
-                end
-            end
-            proposed[c] += length(members)
+            accepted[c] = _saem_mh_step!(rng, "coordinate random-walk", model,
+                subjects[members], θ, σ, prior, H, ℓ, proposal, members)
+            proposed[c] = length(members)
         end
     end
     return accepted, proposed
@@ -358,12 +240,6 @@ _saem_closed_form_mstep(layout::RaggedNLMELayout, θ, Ω, indices, design, mean_
         floor, subjects, constraints; require_instances, identified)
 
 # The ragged parts of `_saem`, which runs every kernel on both layouts.
-function _saem_check_subjects(layout::RaggedNLMELayout, model)
-    length(layout.subject_families) == nsubjects(model) || throw(DimensionMismatch(
-        "ragged layout has $(length(layout.subject_families)) subjects; model has $(nsubjects(model))"))
-    return nothing
-end
-_saem_start(layout::RaggedNLMELayout, η0, subjects) = _ragged_start(η0, layout, subjects)
 # The MH coordinate sweep has one scale per family coordinate.
 _saem_ncoordinates(layout::RaggedNLMELayout) = sum(layout.family_sizes)
 _saem_result(::RaggedNLMELayout, fields...) = RaggedSAEMResult(fields...)
@@ -397,102 +273,3 @@ end
 _saem_mala_metric(model, i, θ, σ, prior::RaggedNormalREPrior, η, floor) =
     provides_eta_hessian(model) ? cholesky(Symmetric(_saem_hessian_metric(model, i, θ, σ,
         prior, η; curvature_floor = floor))).L : _subject_prior(prior, i)
-
-function _check_ragged_protocol(model, layout::RaggedNLMELayout, θ, σ, ω;
-        subjects, η, reference_backend, reference_hessian_backend,
-        population_gradient, rtol, integrated, threads = false)
-    violation(msg) = throw(ProtocolViolation(typeof(model), msg))
-    n = nsubjects(model)
-    length(layout.subject_families) == n || violation(
-        "ragged layout has $(length(layout.subject_families)) subjects; model has $n")
-    evaluation_style(model) isa EvaluationStyle || violation("invalid evaluation_style")
-    saem_population_gradient_style(model) isa EvaluationStyle || violation(
-        "invalid saem_population_gradient_style")
-    length(θ) == layout.ntheta || violation("θ length differs from layout")
-    length(σ) == layout.nsigma || violation("σ length differs from layout")
-    length(ω) == nomega(layout) || violation("ω length differs from layout")
-    _check_fixed_omega(violation, model, layout, ω)
-    ids = subjects === nothing ? collect(1:n) : collect(Int, subjects)
-    !isempty(ids) && allunique(ids) && all(i -> 1 <= i <= n, ids) || violation(
-        "subjects must be distinct valid model subject indices")
-    H = η === nothing ? _ragged_start(nothing, layout, ids) :
-        η isa AbstractVector{<:AbstractVector} ? _ragged_start(η, layout, ids) :
-        violation("ragged η must be one vector per subject")
-    mr = mu_referencing(model)
-    _saem_mu_trait(model, ids, layout)
-    reference = reference_backend === nothing ? nothing :
-        (gradient=_checked_backend(model, reference_backend, :check_protocol),
-            hessian=reference_hessian_backend === nothing ? nothing :
-                _checked_backend(model, reference_hessian_backend, :check_protocol))
-    agrees(a, b) = isapprox(a, b; rtol=rtol,
-        atol=rtol * (1 + maximum(abs, a; init=0.0)))
-    ℓ = conditional_loglikelihoods(model, ids, θ, σ, H)
-    length(ℓ) == length(ids) && all(x -> x isa Real && isfinite(x), ℓ) || violation(
-        "batched conditional log densities must be finite and one per subject")
-    ℓg, G = conditional_loglikelihoods_and_gradients(model, ids, θ, σ, H)
-    agrees(ℓ, ℓg) || violation("batched values disagree with gradient values")
-    length(G) == length(ids) || violation("batched gradients need one vector per subject")
-    for (k, i) in enumerate(ids)
-        length(G[k]) == neta(layout, i) || violation("subject $i gradient has wrong length")
-    end
-    if length(ids) >= 2
-        moved = copy(H)
-        moved[1] = H[1] .+ 0.1
-        changed = conditional_loglikelihoods(model, ids, θ, σ, moved)
-        agrees(changed[2:end], ℓ[2:end]) || violation(
-            "changing one subject's η changed another subject's density")
-    end
-    blocks = provides_eta_hessian(model) ?
-        conditional_loglikelihood_hessian_blocks(model, ids, θ, σ, H) : nothing
-    _check_eta_hessian_sparsity(violation, model, layout, ids, θ, σ, H, rtol)
-    _check_laplace_gradient(violation, model, ids, θ, σ, ω, H, rtol)
-    _check_integrated(violation, model, integrated, ids, θ, σ, ω, H, rtol)
-    if blocks !== nothing
-        length(blocks) == length(ids) || violation("Hessian batch needs one block per subject")
-        for (k, i) in enumerate(ids)
-            size(blocks[k]) == (neta(layout, i), neta(layout, i)) || violation(
-                "subject $i Hessian has wrong size")
-            agrees(blocks[k], blocks[k]') || violation("subject $i Hessian is not symmetric")
-        end
-    end
-    for (k, i) in enumerate(ids)
-        ηi = H[k]
-        value = conditional_loglikelihood(model, i, θ, σ, ηi)
-        agrees(value, ℓ[k]) || violation("subject $i value disagrees with batch")
-        vi, gi = conditional_loglikelihood_and_gradient(model, i, θ, σ, ηi)
-        agrees(vi, value) && agrees(gi, G[k]) || violation(
-            "subject $i gradient disagrees with batch")
-        _check_subject_hessian(violation, agrees, blocks, model, k, i, θ, σ, ηi, value, gi)
-        _check_reference(violation, agrees, reference, model, i, θ, σ, ηi, gi,
-            blocks === nothing ? nothing : blocks[k])
-        _check_mu_invariance(violation, agrees, mr, model, i, θ, σ, ηi, value)
-        _check_observation_model(violation, agrees, observation_model(model),
-            model, i, θ, σ, ηi, value)
-        population_gradient && _check_population_gradient(violation, agrees,
-            reference, model, i, θ, σ, ηi, value, layout)
-    end
-    population_gradient && _check_batch_population_gradient(violation, agrees,
-        model, ids, θ, σ, H, layout)
-    observation_model(model) isa GaussianObservations &&
-        _check_observation_batch(violation, agrees, model, ids, θ, σ, H, layout)
-    threads && _check_concurrent_evaluation(violation, agrees, model, ids, θ, σ, H)
-    return true
-end
-
-function _check_observation_batch(violation, agrees, model, subjects, θ, σ,
-        H::AbstractVector{<:AbstractVector}, layout::RaggedNLMELayout)
-    ys = observations(model, subjects)
-    parts = observation_moments_and_jacobians(model, subjects, θ, σ, H)
-    length(ys) == length(parts) == length(subjects) || violation(
-        "batched observations and moments need one entry per subject")
-    for (k, i) in enumerate(subjects)
-        y = observations(model, i)
-        agrees(ys[k], y) || violation("subject $i observations disagree with batch")
-        μ, v, Jμ, Jv = parts[k]
-        μi, vi = observation_moments(model, i, θ, σ, H[k])
-        agrees(μ, μi) && agrees(v, vi) || violation("subject $i moments disagree with batch")
-        shape = (length(y), neta(layout, i))
-        size(Jμ) == size(Jv) == shape || violation("subject $i Jacobian has wrong size")
-    end
-    return nothing
-end

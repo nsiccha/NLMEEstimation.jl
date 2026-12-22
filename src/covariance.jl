@@ -200,16 +200,20 @@ gradients` counter over its `2p + 1` calls. An interrupt raises
 function covariance_step(model, fit::FOCEResult; approximation = FOCEApproximation(
             interaction = fit.options.interaction), kwargs...)
     return covariance_step(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.ebes.subjects, free = fit.free, η0 = fit.ebes,
-        approximation, kwargs...)
+        _fit_start(fit)..., free = fit.free, approximation, kwargs...)
 end
 
 function covariance_step(model, fit::Union{SAEMResult, RaggedSAEMResult};
         approximation = _default_saem_approximation(model, nlme_layout(model), observation_model(model)),
         kwargs...)
     return covariance_step(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.subjects, η0 = fit.eta, approximation, kwargs...)
+        _fit_start(fit)..., approximation, kwargs...)
 end
+
+# The subjects of a fit and the η its follow-up steps start from: a FOCE(I) fit's modes,
+# SAEM's last chain states.
+_fit_start(fit::FOCEResult) = (subjects = fit.ebes.subjects, η0 = fit.ebes)
+_fit_start(fit::Union{SAEMResult, RaggedSAEMResult}) = (subjects = fit.subjects, η0 = fit.eta)
 
 _default_saem_approximation(model, ::NLMELayout, ::GaussianObservations) = FOCEApproximation()
 # A ragged subject can carry thousands of nested effects. Importance sampling
@@ -229,9 +233,7 @@ function covariance_step(model, θ::AbstractVector, σ::AbstractVector, ω::Abst
     isfinite(step) && step > 0 || throw(ArgumentError("step must be finite and positive"))
     layout = nlme_layout(model)
     nθ, nσ = layout.ntheta, layout.nsigma
-    _check_length("θ", θ, nθ)
-    _check_length("σ", σ, nσ)
-    _check_length("ω", ω, nomega(layout))
+    _check_point(layout, θ, σ, ω)
     constraints = _checked_omega_constraints(model, layout, ω)
     x̂ = Float64.(vcat(θ, σ, ω))
     # The estimated coordinates; `point_of` maps them back to [θ; σ; ω].
@@ -253,9 +255,7 @@ function _covariance_step(model, θ, σ, ω, subjects, η0, method, step, approx
     subject_ids = collect(Int, _marginal_subjects(prepared))
     point_of(y) = _point_from_coordinates(constraints, y, nθ + nσ)
     split(y) = (x = point_of(y); (x[1:nθ], x[nθ+1:nθ+nσ], x[nθ+nσ+1:end]))
-    lp0 = population_logprior(model, split(ŷ)...)
-    lp0 === nothing || lp0 isa Real || throw(ArgumentError(
-        "population_logprior must return a real log density or nothing"))
+    lp0 = _checked_logprior(model, split(ŷ)...)
     p = length(free)
     count, label = _covariance_progress(prepared, method, p)
     R, S, G, gradient, h, evaluations = with_progress(progress, count;
@@ -265,7 +265,7 @@ function _covariance_step(model, θ, σ, ω, subjects, η0, method, step, approx
     end
     covariance = _covariance_from(Val(method), R, S, G, gradient, names)
     return CovarianceResult(subject_ids, x̂, ŷ, free, names, method, approximation,
-        lp0 === nothing ? :ML : :MAP, covariance, sqrt.(diag(covariance)), R, S,
+        _objective(lp0), covariance, sqrt.(diag(covariance)), R, S,
         gradient, G, h, evaluations, constraints)
 end
 
@@ -330,19 +330,25 @@ function _objective_curvature(::AbstractVector, evaluate, shifted, center, plus,
 end
 
 function _objective_curvature(::Nothing, evaluate, shifted, center, plus, minus, h)
-    p = length(h)
     total((terms, lp)) = sum(terms) + lp
-    R = zeros(p, p)
+    return _second_differences((j, a, k, b) -> total(evaluate(shifted(((j, a), (k, b))))),
+        total(center), total.(plus), total.(minus), h)
+end
+
+# Minus the Hessian of a scalar function by central second differences: from its
+# value at the center, one step up and down each coordinate, and `corner(j, a, k, b)`,
+# its value `a` steps along coordinate j and `b` along k.
+function _second_differences(corner, center, plus, minus, h)
+    p = length(h)
+    C = zeros(p, p)
     for j in 1:p
-        R[j, j] = -(total(plus[j]) - 2total(center) + total(minus[j])) / h[j]^2
+        C[j, j] = -(plus[j] - 2center + minus[j]) / h[j]^2
         for k in 1:j-1
-            corners = [total(evaluate(shifted(((j, a), (k, b))))) for (a, b) in
-                ((1, 1), (1, -1), (-1, 1), (-1, -1))]
-            R[j, k] = R[k, j] = -(corners[1] - corners[2] - corners[3] + corners[4]) /
-                (4h[j] * h[k])
+            C[j, k] = C[k, j] = -(corner(j, 1, k, 1) - corner(j, 1, k, -1) -
+                corner(j, -1, k, 1) + corner(j, -1, k, -1)) / (4h[j] * h[k])
         end
     end
-    return R
+    return C
 end
 
 _point_from_coordinates(::Nothing, y, nθσ) = y

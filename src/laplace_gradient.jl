@@ -15,8 +15,9 @@ function _prepare_covariance(approximation::AdaptiveGaussHermite, model, θ, σ,
     approximation.nodes == 1 && provides_laplace_gradient(model) ||
         return _prepare_marginal(approximation, model, θ, σ, ω, subjects, η0, rng, progress)
     _check_approximation(approximation)
-    ids = _covariance_subjects(model, subjects)
-    return _PreparedLaplaceGradient(ids, _starting_batch(nlme_layout(model), η0, ids),
+    layout = nlme_layout(model)
+    ids = _subject_ids(layout, model, subjects)
+    return _PreparedLaplaceGradient(ids, _eta_state(Float64, _starting_batch(layout, η0, ids)),
         _omega_constraints(model))
 end
 

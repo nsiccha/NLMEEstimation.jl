@@ -390,13 +390,12 @@ sampling or quadrature points; an interrupt raises `Treebars.ProgressInterrupted
 function marginal_loglikelihood(model, fit::Union{SAEMResult, RaggedSAEMResult};
         nobs = nothing, kwargs...)
     return marginal_loglikelihood(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.subjects, η0 = fit.eta, nobs, kwargs...)
+        _fit_start(fit)..., nobs, kwargs...)
 end
 
 function marginal_loglikelihood(model, fit::FOCEResult; nobs = nothing, kwargs...)
     return marginal_loglikelihood(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.ebes.subjects, η0 = fit.ebes, nparameters = length(fit.free),
-        nobs, kwargs...)
+        _fit_start(fit)..., nparameters = length(fit.free), nobs, kwargs...)
 end
 
 # Laplace where a ragged subject's η Hessians are cheap: importance sampling's
@@ -413,9 +412,7 @@ function marginal_loglikelihood(model, θ::AbstractVector, σ::AbstractVector, �
         rng::AbstractRNG = Random.default_rng(), nparameters = nothing, nobs = nothing,
         progress = nothing)
     layout = nlme_layout(model)
-    _check_length("θ", θ, layout.ntheta)
-    _check_length("σ", σ, layout.nsigma)
-    _check_length("ω", ω, nomega(layout))
+    _check_point(layout, θ, σ, ω)
     nparameters = nparameters === nothing ? layout.ntheta + layout.nsigma +
         length(_free_omega(_omega_constraints(layout, fixed_omega(model)), ω)) :
         Int(nparameters)
@@ -426,11 +423,9 @@ function marginal_loglikelihood(model, θ::AbstractVector, σ::AbstractVector, �
     end
     ids = collect(Int, _marginal_subjects(prepared))
     all(isfinite, ℓ) || throw(DomainError(ℓ, "marginal log-likelihood is not finite"))
-    lp = population_logprior(model, θ, σ, ω)
-    lp === nothing || lp isa Real || throw(ArgumentError(
-        "population_logprior must return a real log density or nothing"))
-    objective = lp === nothing ? :ML : :MAP
-    lp = lp === nothing ? 0.0 : Float64(lp)
+    lp = _checked_logprior(model, θ, σ, ω)
+    objective = _objective(lp)
+    lp = Float64(something(lp, 0.0))
     ll = sum(ℓ)
     observed = nobs === nothing ? _observation_count(observation_model(model), model, ids) :
         Int(nobs)

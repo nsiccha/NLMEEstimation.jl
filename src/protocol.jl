@@ -425,8 +425,7 @@ laplace_marginals_and_gradient(model, subjects, θ, σ, ω, H) =
     laplace_conditionals_and_population_gradient(model, _families(nlme_layout(model)),
         subjects, θ, σ, ω, H)
 
-_families(layout::NLMELayout) = collect(eachindex(layout.eta_blocks))
-_families(layout::RaggedNLMELayout) = collect(eachindex(layout.family_sizes))
+_families(layout) = collect(eachindex(_omega_family_sizes(layout)))
 
 """
     integrated_families(model) -> Vector{Int}
@@ -730,6 +729,12 @@ Subject `i`'s observations; required when [`observation_model`](@ref) is declare
 """
 function observations end
 
+"""
+    observations(model, subjects::AbstractVector{<:Integer})
+
+Observed vectors in `subjects` order. A batched model implements this method to
+obtain all observations in one joint-program query.
+"""
 function observations(model, index)
     index isa Integer && return _observations(evaluation_style(model), model, index)
     index isa AbstractVector{<:Integer} &&
@@ -740,12 +745,6 @@ _observations(::PerSubjectEvaluation, model, i) = throw(ArgumentError(
     "$(typeof(model)) declares PerSubjectEvaluation but implements no `NLMEEstimation.observations` for subject $i"))
 _observations(::BatchedEvaluation, model, i) = only(observations(model, [i]))
 
-"""
-    observations(model, subjects::AbstractVector{<:Integer})
-
-Observed vectors in `subjects` order. A batched model implements this method to
-obtain all observations in one joint-program query.
-"""
 _observations_batch(::PerSubjectEvaluation, model, subjects) =
     [observations(model, i) for i in subjects]
 _observations_batch(::BatchedEvaluation, model, subjects) = throw(ArgumentError(
@@ -759,6 +758,14 @@ required when [`observation_model`](@ref) is declared.
 """
 function observation_moments end
 
+"""
+    observation_moments(model, subjects, θ, σ, H)
+
+One `(mean, variance)` pair per subject in `subjects` order. Column `k` of `H`
+is the random effect for `subjects[k]` (entry `k`, a compact vector, under a
+[`RaggedNLMELayout`](@ref)). A batched model implements this method for a
+joint-program pass.
+"""
 function observation_moments(model, index, θ, σ, eta)
     index isa Integer && return _observation_moments(evaluation_style(model), model, index, θ, σ, eta)
     index isa AbstractVector{<:Integer} &&
@@ -768,16 +775,8 @@ end
 _observation_moments(::PerSubjectEvaluation, model, i, θ, σ, η) = throw(ArgumentError(
     "$(typeof(model)) declares PerSubjectEvaluation but implements no `NLMEEstimation.observation_moments` for subject $i"))
 _observation_moments(::BatchedEvaluation, model, i, θ, σ, η) =
-    only(observation_moments(model, [i], θ, σ, reshape(η, :, 1)))
+    only(observation_moments(model, [i], θ, σ, _single_eta_batch(nlme_layout(model), η)))
 
-"""
-    observation_moments(model, subjects, θ, σ, H)
-
-One `(mean, variance)` pair per subject in `subjects` order. Column `k` of `H`
-is the random effect for `subjects[k]` (entry `k`, a compact vector, under a
-[`RaggedNLMELayout`](@ref)). A batched model implements this method for a
-joint-program pass.
-"""
 _observation_moments(::PerSubjectEvaluation, model, subjects::AbstractVector, θ, σ, H) =
     [observation_moments(model, i, θ, σ, _eta_column(H, k)) for (k, i) in enumerate(subjects)]
 _observation_moments(::BatchedEvaluation, model, subjects::AbstractVector, θ, σ, H) = throw(ArgumentError(
@@ -785,10 +784,19 @@ _observation_moments(::BatchedEvaluation, model, subjects::AbstractVector, θ, �
 
 """
     observation_moments_and_jacobians(model, i, θ, σ, η) -> (μ, v, Jμ, Jv)
+    observation_moments_and_jacobians(model, subjects, θ, σ, H)
+        -> Vector{Tuple{μ_i, v_i, Jμ_i, Jv_i}}
 
 One subject's observation means, variances, and their Jacobians in η. Jacobian
 rows follow observation order. The default derives them with reverse-mode AD
 from [`observation_moments`](@ref); a model may implement this directly.
+
+The batched form returns one entry per subject: entry `k` belongs to
+`subjects[k]`, with `H[:, k]` as its random effect (`H[k]` under a
+[`RaggedNLMELayout`](@ref)). Each Jacobian has
+`length(observations(model, subjects)[k])` rows and one column per η component
+of that subject. A joint-program model provides this directly in one batched
+computation; a per-subject model uses the per-subject method for each entry.
 """
 function observation_moments_and_jacobians(model, index, θ, σ, eta)
     index isa Integer && return _single_observation_moments_and_jacobians(model, index, θ, σ, eta)
@@ -816,18 +824,6 @@ function _single_observation_moments_and_jacobians(model, i, θ, σ, η)
     return μ, v, Jμ, Jv
 end
 
-"""
-    observation_moments_and_jacobians(model, subjects, θ, σ, H)
-        -> Vector{Tuple{μ_i, v_i, Jμ_i, Jv_i}}
-
-Batched observation moments and first-order η Jacobians. Result entry `k`
-belongs to `subjects[k]`, with `H[:, k]` as its random effect (`H[k]` under a
-[`RaggedNLMELayout`](@ref)). Each Jacobian has
-`length(observations(model, subjects)[k])` rows and one column per η component
-of that subject. A
-joint-program model provides this directly in one batched computation; a
-per-subject model uses the per-subject derivative method for each entry.
-"""
 _observation_moments_and_jacobians(::PerSubjectEvaluation, model, subjects, θ, σ, H) =
     [observation_moments_and_jacobians(model, i, θ, σ, _eta_column(H, k))
         for (k, i) in enumerate(subjects)]

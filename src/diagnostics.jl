@@ -78,14 +78,10 @@ observations; `replicates = 0` skips the simulation.
 with the subject modes and a `Simulated replicates` counter; an interrupt raises
 `Treebars.ProgressInterrupted`.
 """
-function residual_diagnostics(model, fit::FOCEResult; kwargs...)
-    return residual_diagnostics(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.ebes.subjects, η0 = fit.ebes, kwargs...)
-end
-
-function residual_diagnostics(model, fit::Union{SAEMResult, RaggedSAEMResult}; kwargs...)
-    return residual_diagnostics(model, fit.theta, fit.sigma, fit.omega;
-        subjects = fit.subjects, η0 = fit.eta, kwargs...)
+function residual_diagnostics(model, fit::Union{FOCEResult, SAEMResult, RaggedSAEMResult};
+        kwargs...)
+    return residual_diagnostics(model, fit.theta, fit.sigma, fit.omega; _fit_start(fit)...,
+        kwargs...)
 end
 
 function residual_diagnostics(model, θ::AbstractVector, σ::AbstractVector, ω::AbstractVector;
@@ -103,9 +99,7 @@ function _residual_diagnostics(model, θ, σ, ω, subjects, η0, replicates, rng
         "residual_diagnostics requires observation_model(model) = GaussianObservations()"))
     replicates >= 0 || throw(ArgumentError("replicates must be nonnegative"))
     layout = nlme_layout(model)
-    _check_length("θ", θ, layout.ntheta)
-    _check_length("σ", σ, layout.nsigma)
-    _check_length("ω", ω, nomega(layout))
+    _check_point(layout, θ, σ, ω)
     ebe = _smooth_modes(_run_empirical_bayes(model, θ, σ, ω, subjects, η0, default_ebe_method(model),
         ebe_options, true, progress, false), "residual_diagnostics (CPRED and CWRES linearize at the mode)")
     ids = collect(Int, ebe.subjects)

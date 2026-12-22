@@ -489,6 +489,28 @@ end
     @test screens[] < 40
 end
 
+@testset "SAEM starts from every form of η0" begin
+    model = growth_model(; n = 4)
+    x = ([1.0, 0.5], [log(0.3)], [log(0.5), 0.0, log(0.5)])
+    ebes = empirical_bayes(model, x...)
+    modes = copy(ebes.modes)
+    options = SAEMOptions(iterations = 4, burnin = 2, mcmc_burnin = 1)
+    fit(η0; kwargs...) = saem(model, x...; rng = Xoshiro(1), η0, options, kwargs...).eta
+    from_matrix = fit(modes)
+    @test fit(ebes) == from_matrix
+    @test fit([modes[:, k] for k in 1:4]) == from_matrix
+    @test fit(nothing) != from_matrix
+    @test ebes.modes == modes                      # the chains do not write into the start
+    # An EBE result is read by subject, not by position.
+    @test fit(ebes; subjects = [3, 1]) == fit(modes[:, [3, 1]]; subjects = [3, 1])
+    @test_throws DimensionMismatch fit(modes[:, 1:3])
+    @test_throws ArgumentError fit("zeros")
+    for subjects in (Int[], [1, 1], [5])
+        @test_throws ArgumentError fit(nothing; subjects)
+        @test_throws ArgumentError focei(model, x...; subjects)
+    end
+end
+
 @testset "SAEM MALA Hessian metric" begin
     model = LinearSAEM([[1.0, 2.0]])
     prior = re_prior(model, [log(0.5)])

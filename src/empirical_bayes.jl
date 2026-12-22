@@ -314,19 +314,14 @@ end
 _ebe_label(::NewtonEBE) = "Newton"
 _ebe_label(::QuasiNewtonEBE) = "BFGS"
 
-function _empirical_bayes(layout::NLMELayout, model, θ, σ, ω, subjects, η0,
-        method, options, require_convergence, progress)
-    _check_length("θ", θ, layout.ntheta)
-    _check_length("σ", σ, layout.nsigma)
-    _check_length("ω", ω, nomega(layout))
-    n = nsubjects(model)
-    subjects = subjects === nothing ? collect(1:n) : collect(Int, subjects)
-    all(i -> 1 <= i <= n, subjects) || throw(ArgumentError("subjects $subjects are outside 1:$n"))
-    allunique(subjects) || throw(ArgumentError("subjects $subjects are not unique"))
-    prior = re_prior(model, ω)
-    H0 = _eta_start(η0, subjects, neta(layout))
-    result = _ebe_lockstep(method, model, subjects, θ, σ, prior, H0, options, progress)
-    failed = subjects[.!result.converged]
+function _empirical_bayes(layout, model, θ, σ, ω, subjects, η0, method, options,
+        require_convergence, progress)
+    _check_point(layout, θ, σ, ω)
+    # With no subjects an equal-size layout gives an empty result.
+    ids = _subject_ids(layout, model, subjects; allow_empty = layout isa NLMELayout)
+    result = _ebe_lockstep(method, model, ids, θ, σ, _re_prior(layout, ω),
+        _starting_batch(layout, η0, ids), options, progress)
+    failed = ids[.!result.converged]
     require_convergence && !isempty(failed) && throw(EBEConvergenceError(failed, result))
     return result
 end
@@ -355,25 +350,39 @@ _laplace_covariance(H::SparseMatrixCSC) = cholesky(Symmetric(-H)) \ Matrix{eltyp
 _ebe_covariances(::Nothing) = throw(ArgumentError(
     "this EBEResult carries no Hessians: the model provides no η second order (provides_eta_hessian)"))
 
-_eta_start(::Nothing, subjects, m) = zeros(m, length(subjects))
-_eta_start(η0::AbstractMatrix{<:Real}, subjects, m) = _checked_start(η0, subjects, m)
-_eta_start(η0::AbstractVector{<:AbstractVector}, subjects, m) =
-    _checked_start(reduce(hcat, η0; init = zeros(m, 0)), subjects, m)
-function _eta_start(η0::EBEResult, subjects, m)
-    columns = map(subjects) do i
-        j = findfirst(==(i), η0.subjects)
-        j === nothing && throw(ArgumentError("η0: the warm-start EBEResult has no mode for subject $i"))
-        j
+# The starting η of an estimator in its layout's storage: zeros, the given batch, or
+# an earlier result's modes of these subjects.
+_starting_batch(layout::NLMELayout, ::Nothing, subjects) = zeros(neta(layout), length(subjects))
+_starting_batch(layout::RaggedNLMELayout, ::Nothing, subjects) =
+    [zeros(neta(layout, i)) for i in subjects]
+function _starting_batch(layout::NLMELayout, η0::AbstractMatrix{<:Real}, subjects)
+    m, n = neta(layout), length(subjects)
+    size(η0) == (m, n) || throw(DimensionMismatch(
+        "η0 has size $(size(η0)); expected ($m, $n) for neta = $m and $n subjects"))
+    return η0
+end
+_starting_batch(layout::NLMELayout, η0::AbstractVector{<:AbstractVector}, subjects) =
+    _starting_batch(layout, reduce(hcat, η0; init = zeros(neta(layout), 0)), subjects)
+function _starting_batch(layout::RaggedNLMELayout, η0::AbstractVector{<:AbstractVector}, subjects)
+    length(η0) == length(subjects) || throw(DimensionMismatch(
+        "η0 has $(length(η0)) vectors for $(length(subjects)) subjects"))
+    for (η, i) in zip(η0, subjects)
+        _check_length("subject $i η0", η, neta(layout, i))
     end
-    return _checked_start(η0.modes[:, columns], subjects, m)
+    return _eta_state(Float64, η0)
 end
-_eta_start(η0, subjects, m) = throw(ArgumentError(
-    "η0 must be `nothing`, a matrix, one vector per subject, or an EBEResult; got a $(typeof(η0))"))
-function _checked_start(H, subjects, m)
-    size(H) == (m, length(subjects)) || throw(DimensionMismatch(
-        "η0 has size $(size(H)); expected ($m, $(length(subjects))) for neta = $m and $(length(subjects)) subjects"))
-    return H
+function _starting_batch(layout, η0::AbstractEBEResult, subjects)
+    positions = map(subjects) do i
+        k = findfirst(==(i), η0.subjects)
+        k === nothing && throw(ArgumentError(
+            "η0: the warm-start $(nameof(typeof(η0))) has no mode for subject $i"))
+        k
+    end
+    return _starting_batch(layout, _columns(η0.modes, positions), subjects)
 end
+_starting_batch(layout, η0, subjects) = throw(ArgumentError(
+    "η0 must be `nothing`, one vector per subject, an earlier result's modes" *
+    (layout isa NLMELayout ? " or a matrix" : "") * "; got a $(typeof(η0))"))
 
 # ── The lockstep solver ───────────────────────────────────────────────────────
 #

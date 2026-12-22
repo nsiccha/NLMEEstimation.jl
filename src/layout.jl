@@ -136,6 +136,10 @@ Dimension of the per-subject random-effect vector η_i.
 """
 neta(layout::NLMELayout) = sum(layout.eta_blocks)
 
+# The length of subject i's η under either layout.
+_subject_neta(layout::NLMELayout, i) = neta(layout)
+_subject_neta(layout::RaggedNLMELayout, i) = neta(layout, i)
+
 """
     nomega(layout::NLMELayout) -> Int
 

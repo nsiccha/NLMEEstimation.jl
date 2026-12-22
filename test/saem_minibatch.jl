@@ -162,8 +162,8 @@ end
     ragged = RaggedNLMELayout(ntheta = 0, nsigma = 0, family_sizes = [1],
         subject_families = [[1], [1, 1]])
     rprior = NE.RaggedNormalREPrior(ragged, [log(0.3)])
-    @test NE._saem_prior_draw(Xoshiro(2), rprior, 2) isa Vector{Float64}
-    @test length(NE._saem_prior_draw(Xoshiro(2), rprior, 2)) == 2
+    @test NE._draw_eta(Xoshiro(2), rprior, 2) isa Vector{Float64}
+    @test length(NE._draw_eta(Xoshiro(2), rprior, 2)) == 2
     # A prior whose draws leave the domain cannot replace the chain.
     @test_throws DomainError NE._saem_batch_loglikelihoods!(Xoshiro(1), model, 1:4,
         Float64[], Float64[], re_prior(model, [log(1e3)]), [5.0 0.0 0.0 0.0],
