@@ -19,9 +19,9 @@ Base.showerror(io::IO, e::ProtocolViolation) =
 Check that `model` implements the protocol consistently at the given parameters,
 and throw a [`ProtocolViolation`](@ref) naming the first violation otherwise.
 
-Checked for the batch `subjects` at random effects `η` (zeros by default; a
-`neta × length(subjects)` matrix, one vector for all subjects, or one vector per
-subject):
+Checked for the batch `subjects` (distinct, at least one) at random effects `η`
+(zeros by default; one vector per subject, or for an [`NLMELayout`](@ref) also a
+`neta × length(subjects)` matrix or one vector for all subjects):
 
 - the layout matches the lengths of θ, σ and ω, and `evaluation_style` is an
   [`EvaluationStyle`](@ref);
@@ -95,10 +95,9 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
     layout = nlme_layout(model)
     threads && Threads.nthreads() == 1 && throw(ArgumentError(
         "check_protocol(...; threads = true) needs several threads; start Julia with `-t <n>`"))
-    layout isa RaggedNLMELayout && return _check_ragged_protocol(model, layout, θ, σ, ω;
-        subjects, η, reference_backend, reference_hessian_backend,
-        population_gradient, rtol, integrated, threads)
-    layout isa NLMELayout || violation("nlme_layout returned a $(typeof(layout)); expected an NLMELayout")
+    layout isa Union{NLMELayout, RaggedNLMELayout} || violation(
+        "nlme_layout returned a $(typeof(layout)); expected an NLMELayout or a RaggedNLMELayout")
+    _check_layout_subjects(violation, layout, n)
     evaluation_style(model) isa EvaluationStyle ||
         violation("evaluation_style returned $(repr(evaluation_style(model))); expected an EvaluationStyle")
     saem_population_gradient_style(model) isa EvaluationStyle ||
@@ -112,11 +111,11 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
     length(ω) == nomega(layout) || violation("ω has length $(length(ω)), the layout requires nomega = $(nomega(layout))")
     _check_fixed_omega(violation, model, layout, ω)
     subjects = subjects === nothing ? collect(1:n) : collect(Int, subjects)
-    all(i -> 1 <= i <= n, subjects) || violation("subjects $subjects are outside 1:$n")
-    m = neta(layout)
-    H = _check_eta(violation, η, m, length(subjects))
+    !isempty(subjects) && allunique(subjects) && all(i -> 1 <= i <= n, subjects) ||
+        violation("subjects $subjects are not distinct model subjects in 1:$n")
+    H = _check_eta(violation, layout, η, subjects)
     mr = mu_referencing(model)
-    _check_mu_layout(violation, mr, n, m)
+    _check_mu_layout(violation, mr, layout, n)
     reference = reference_backend === nothing ? nothing :
         (gradient = _checked_backend(model, reference_backend, :check_protocol),
             hessian = reference_hessian_backend === nothing ? nothing :
@@ -131,22 +130,25 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
             violation("the conditional log-density of subject $i is $(repr(ℓb[k])) at the checked point; expected a finite real")
     end
     ℓg, G = conditional_loglikelihoods_and_gradients(model, subjects, θ, σ, H)
+    length(ℓg) == length(subjects) ||
+        violation("conditional_loglikelihoods_and_gradients returned $(length(ℓg)) values for $(length(subjects)) subjects")
     agrees(ℓg, ℓb) || violation("conditional_loglikelihoods_and_gradients values $ℓg ≠ conditional_loglikelihoods $ℓb")
-    size(G) == size(H) || violation("batched η gradients have size $(size(G)); expected $(size(H))")
+    _same_shape(G, H) || violation(
+        "batched η gradients have size $(_batch_shape(G)); expected η's, $(_batch_shape(H))")
     _check_separability(violation, agrees, model, subjects, θ, σ, H, ℓb)
     blocks = provides_eta_hessian(model) ? conditional_loglikelihood_hessian_blocks(model, subjects, θ, σ, H) : nothing
-    _check_block_shapes(violation, agrees, blocks, subjects, m)
+    _check_block_shapes(violation, agrees, blocks, layout, subjects)
     _check_eta_hessian_sparsity(violation, model, layout, subjects, θ, σ, H, rtol)
     _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol)
     _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H, rtol)
 
     for (k, i) in enumerate(subjects)
-        ηi = H[:, k]
+        ηi = _eta_column(H, k)
         ℓ = conditional_loglikelihood(model, i, θ, σ, ηi)
         agrees(ℓ, ℓb[k]) || violation("subject $i: per-subject log-density $ℓ ≠ batched $(ℓb[k])")
         ℓi, g = conditional_loglikelihood_and_gradient(model, i, θ, σ, ηi)
         agrees(ℓi, ℓ) || violation("subject $i: conditional_loglikelihood_and_gradient value $ℓi ≠ $ℓ")
-        agrees(g, G[:, k]) || violation("subject $i: per-subject η gradient $g ≠ batched $(G[:, k])")
+        agrees(g, _column(G, k)) || violation("subject $i: per-subject η gradient $g ≠ batched $(_column(G, k))")
         _check_subject_hessian(violation, agrees, blocks, model, k, i, θ, σ, ηi, ℓ, g)
         _check_reference(violation, agrees, reference, model, i, θ, σ, ηi, g, blocks === nothing ? nothing : blocks[k])
         _check_mu_invariance(violation, agrees, mr, model, i, θ, σ, ηi, ℓ)
@@ -157,10 +159,20 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
     population_gradient &&
         _check_batch_population_gradient(violation, agrees, model, subjects, θ, σ, H, layout)
     observation_model(model) isa GaussianObservations &&
-        _check_observation_batch(violation, agrees, model, subjects, θ, σ, H, m)
+        _check_observation_batch(violation, agrees, model, layout, subjects, θ, σ, H)
     threads && _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H)
     return true
 end
+
+_check_layout_subjects(violation, ::NLMELayout, n) = nothing
+_check_layout_subjects(violation, layout::RaggedNLMELayout, n) =
+    length(layout.subject_families) == n || violation(
+        "the layout lists $(length(layout.subject_families)) subjects; nsubjects returned $n")
+
+# A batch's size as a violation reports it: the matrix's, or each subject's length.
+_batch_shape(X::AbstractMatrix) = size(X)
+_batch_shape(X::AbstractVector{<:AbstractVector}) = length.(X)
+_batch_shape(X) = typeof(X)
 
 # All subjects at once, repeatedly, against their one-at-a-time results.
 function _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H)
@@ -182,33 +194,38 @@ function _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ
     return nothing
 end
 
-_check_eta(violation, ::Nothing, m, n) = zeros(m, n)
-function _check_eta(violation, η::AbstractMatrix{<:Real}, m, n)
-    size(η) == (m, n) || violation("η has size $(size(η)); expected ($m, $n)")
+# The checked random effects in the layout's own storage.
+_check_eta(violation, layout, ::Nothing, subjects) =
+    _eta_batch(layout, [zeros(_subject_neta(layout, i)) for i in subjects])
+function _check_eta(violation, layout, η::AbstractVector{<:AbstractVector}, subjects)
+    length(η) == length(subjects) ||
+        violation("η holds $(length(η)) vectors for $(length(subjects)) subjects")
+    for (v, i) in zip(η, subjects)
+        m = _subject_neta(layout, i)
+        length(v) == m || violation("subject $i: η has length $(length(v)); neta = $m")
+    end
+    return _eta_batch(layout, [Vector{Float64}(v) for v in η])
+end
+function _check_eta(violation, layout::NLMELayout, η::AbstractMatrix{<:Real}, subjects)
+    shape = (neta(layout), length(subjects))
+    size(η) == shape || violation("η has size $(size(η)); expected $shape")
     return Matrix{Float64}(η)
 end
-function _check_eta(violation, η::AbstractVector{<:Real}, m, n)
-    length(η) == m || violation("η has length $(length(η)); neta = $m")
-    return repeat(η, 1, n)
-end
-function _check_eta(violation, η::AbstractVector{<:AbstractVector}, m, n)
-    length(η) == n || violation("η holds $(length(η)) vectors for $n subjects")
-    all(v -> length(v) == m, η) || violation("some η vector does not have length neta = $m")
-    return reduce(hcat, η)
-end
+_check_eta(violation, layout::NLMELayout, η::AbstractVector{<:Real}, subjects) =
+    _check_eta(violation, layout, [η for _ in subjects], subjects)
+_check_eta(violation, layout, η, subjects) = violation(
+    "η is a $(typeof(η)); expected one vector per subject" *
+    (layout isa NLMELayout ? ", a matrix or one vector for all subjects" : ""))
 
 # Conditional independence: one subject's η moves only that subject's density.
 function _check_separability(violation, agrees, model, subjects, θ, σ, H, ℓb)
-    length(subjects) >= 2 || return nothing
-    moved = copy(H)
-    moved[:, 1] .+= 0.1
-    ℓ1 = conditional_loglikelihoods(model, subjects, θ, σ, moved)
-    agrees(ℓ1[2:end], ℓb[2:end]) || violation(
+    n = length(subjects)
+    n >= 2 || return nothing
+    moved(ks) = conditional_loglikelihoods(model, subjects, θ, σ,
+        _from_columns(H, [_column(H, k) .+ (k in ks ? 0.1 : 0.0) for k in 1:n]))
+    agrees(moved(1:1)[2:end], ℓb[2:end]) || violation(
         "changing subject $(subjects[1])'s η changed other subjects' log-densities; subjects must be conditionally independent")
-    others = copy(H)
-    others[:, 2:end] .+= 0.1
-    ℓ2 = conditional_loglikelihoods(model, subjects, θ, σ, others)
-    agrees(ℓ2[1], ℓb[1]) || violation(
+    agrees(moved(2:n)[1], ℓb[1]) || violation(
         "changing the other subjects' η changed subject $(subjects[1])'s log-density; subjects must be conditionally independent")
     return nothing
 end
@@ -326,13 +343,14 @@ function _laplace_hook_modes(violation, model, ids, θ, σ, ω, H, terms, tol)
     return modes
 end
 
-_check_block_shapes(violation, agrees, ::Nothing, subjects, m) = nothing
-function _check_block_shapes(violation, agrees, blocks, subjects, m)
+_check_block_shapes(violation, agrees, ::Nothing, layout, subjects) = nothing
+function _check_block_shapes(violation, agrees, blocks, layout, subjects)
     length(blocks) == length(subjects) ||
         violation("conditional_loglikelihood_hessian_blocks returned $(length(blocks)) blocks for $(length(subjects)) subjects")
-    for (k, B) in enumerate(blocks)
-        size(B) == (m, m) || violation("subject $(subjects[k]): η Hessian block has size $(size(B)); expected ($m, $m)")
-        agrees(B, B') || violation("subject $(subjects[k]): η Hessian block is not symmetric")
+    for (i, B) in zip(subjects, blocks)
+        m = _subject_neta(layout, i)
+        size(B) == (m, m) || violation("subject $i: η Hessian block has size $(size(B)); expected ($m, $m)")
+        agrees(B, B') || violation("subject $i: η Hessian block is not symmetric")
     end
     return nothing
 end
@@ -356,11 +374,14 @@ function _check_reference(violation, agrees, reference, model, i, θ, σ, η, g,
     return nothing
 end
 
-_check_mu_layout(violation, ::Nothing, n, m) = nothing
-function _check_mu_layout(violation, mr::MuReferencing, n, m)
+_check_mu_layout(violation, ::Nothing, layout, n) = nothing
+function _check_mu_layout(violation, mr::MuReferencing, layout, n)
     length(mr.design) == n ||
         violation("mu_referencing declares $(length(mr.design)) designs for $n subjects")
+    all(j -> 1 <= j <= layout.ntheta, mr.theta_indices) ||
+        violation("mu_referencing names θ coordinates $(mr.theta_indices); the layout has 1:$(layout.ntheta)")
     for (i, X) in enumerate(mr.design)
+        m = _subject_neta(layout, i)
         size(X, 1) == m || violation("mu_referencing design[$i] has $(size(X, 1)) rows; neta = $m")
     end
     return nothing
@@ -394,7 +415,7 @@ function _check_observation_model(violation, agrees, ::GaussianObservations, mod
     return nothing
 end
 
-function _check_observation_batch(violation, agrees, model, subjects, θ, σ, H, m)
+function _check_observation_batch(violation, agrees, model, layout, subjects, θ, σ, H)
     ys = observations(model, subjects)
     parts = observation_moments_and_jacobians(model, subjects, θ, σ, H)
     length(ys) == length(subjects) || violation("batched observations returned $(length(ys)) entries for $(length(subjects)) subjects")
@@ -403,10 +424,11 @@ function _check_observation_batch(violation, agrees, model, subjects, θ, σ, H,
         y = observations(model, i)
         agrees(ys[k], y) || violation("subject $i: batched observations disagree with per-subject observations")
         μ, v, Jμ, Jv = parts[k]
-        μi, vi = observation_moments(model, i, θ, σ, view(H, :, k))
+        μi, vi = observation_moments(model, i, θ, σ, _eta_column(H, k))
         agrees(μ, μi) && agrees(v, vi) || violation("subject $i: batched observation moments disagree with per-subject moments")
-        size(Jμ) == size(Jv) == (length(y), m) || violation(
-            "subject $i: observation Jacobians have sizes $(size(Jμ)) and $(size(Jv)); expected ($(length(y)), $m)")
+        shape = (length(y), _subject_neta(layout, i))
+        size(Jμ) == size(Jv) == shape || violation(
+            "subject $i: observation Jacobians have sizes $(size(Jμ)) and $(size(Jv)); expected $shape")
         all(isfinite, Jμ) && all(isfinite, Jv) || violation("subject $i: observation Jacobians contain non-finite entries")
     end
     return nothing

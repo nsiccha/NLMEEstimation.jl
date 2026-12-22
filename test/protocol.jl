@@ -96,6 +96,49 @@ NE.observation_moments_and_jacobians(m::JointObservations, subjects::AbstractVec
     θ, σ, H) =
     _each_subject((i, η) -> observation_moments_and_jacobians(m.inner, i, θ, σ, η), m, subjects, H)
 
+# A `JointObservations` with one part broken, as a negative control for check_protocol
+# on either layout.
+struct Broken{K, M}
+    inner::M
+end
+Broken(kind::Symbol, inner) = Broken{kind, typeof(inner)}(inner)
+NE.evaluation_style(::Broken) = BatchedEvaluation()
+for f in (:nsubjects, :nlme_layout, :mu_referencing, :observation_model)
+    @eval NE.$f(m::Broken) = NE.$f(m.inner)
+end
+for f in (:conditional_loglikelihoods, :conditional_loglikelihoods_and_gradients)
+    @eval NE.$f(m::Broken, subjects, θ, σ, H) = NE.$f(m.inner, subjects, θ, σ, H)
+end
+NE.observations(m::Broken, subjects::AbstractVector{<:Integer}) = observations(m.inner, subjects)
+for f in (:observation_moments, :observation_moments_and_jacobians)
+    @eval NE.$f(m::Broken, subjects::AbstractVector{<:Integer}, θ, σ, H) =
+        NE.$f(m.inner, subjects, θ, σ, H)
+end
+NE.saem_population_gradient_style(::Broken{:mode_style}, ::Val{:mixture}) = :batched
+# Only the batch's first subject depends on the others.
+function NE.conditional_loglikelihoods(m::Broken{:first_coupled}, subjects, θ, σ, H)
+    ℓ = conditional_loglikelihoods(m.inner, subjects, θ, σ, H)
+    ℓ[1] -= sum(k -> sum(NE._eta_column(H, k)), 2:length(subjects); init = 0.0)
+    return ℓ
+end
+NE.observation_moments_and_jacobians(m::Broken{:jacobian}, subjects::AbstractVector{<:Integer},
+    θ, σ, H) = [(μ, v, NaN .* Jμ, Jv)
+        for (μ, v, Jμ, Jv) in observation_moments_and_jacobians(m.inner, subjects, θ, σ, H)]
+function NE.mu_referencing(m::Broken{:mu_rows})
+    mr = mu_referencing(m.inner)
+    return MuReferencing(mr.theta_indices, [X[1:end-1, :] for X in mr.design])
+end
+# The message of the violation `f` throws, empty when it throws none.
+function violation_message(f)
+    try
+        f()
+    catch err
+        err isa ProtocolViolation || rethrow()
+        return err.message
+    end
+    return ""
+end
+
 _cl(η, model, i, θ, σ) = conditional_loglikelihood(model, i, θ, σ, η)
 _cl_θ(θ, model, i, σ, η) = conditional_loglikelihood(model, i, θ, σ, η)
 _cl_σ(σ, model, i, θ, η) = conditional_loglikelihood(model, i, θ, σ, η)
@@ -184,6 +227,34 @@ _cl_σ(σ, model, i, θ, η) = conditional_loglikelihood(model, i, θ, σ, η)
         @test_throws ProtocolViolation check_protocol(Coupled(model), θ_SIM, σ_SIM, ω; η = H)
         @test_throws ProtocolViolation check_protocol(model, θ_SIM[1:3], σ_SIM, ω)
         @test_throws ProtocolViolation check_protocol(model, θ_SIM, σ_SIM, ω; η = zeros(2))
+    end
+
+    @testset "check_protocol makes the same checks on both layouts" begin
+        occasions = occasions_model(; gaussian = true)
+        for (inner, θi, σi, ωi) in ((model, θ_SIM, σ_SIM, ω),
+                (occasions, [2.0], [log(0.25)], [log(0.6), log(0.4)]))
+            joint = JointObservations(inner)
+            check(m; kwargs...) = violation_message(() -> check_protocol(m, θi, σi, ωi; kwargs...))
+            @test check(Broken(:none, joint)) == ""
+            @test occursin("saem_population_gradient_style with Val{:mixture}()",
+                check(Broken(:mode_style, joint)))
+            @test occursin("changing the other subjects' η", check(Broken(:first_coupled, joint)))
+            @test occursin("non-finite entries", check(Broken(:jacobian, joint)))
+            @test occursin("rows; neta", check(Broken(:mu_rows, joint)))
+            sizes = [neta(NE._subject_prior(re_prior(inner, ωi), i)) for i in 1:2]
+            η = [zeros(k) for k in sizes]
+            @test check(joint; subjects = 1:2, η) == ""
+            @test occursin("1 vectors for 2 subjects", check(joint; subjects = 1:2, η = η[1:1]))
+            @test occursin("subject 2: η has length",
+                check(joint; subjects = 1:2, η = [η[1], zeros(sizes[2] + 1)]))
+            @test occursin("expected one vector per subject", check(joint; η = "zeros"))
+            for subjects in (Int[], [1, 1], [0], [nsubjects(inner) + 1])
+                @test occursin("not distinct model subjects", check(joint; subjects))
+            end
+        end
+        # A ragged batch has no matrix form.
+        @test occursin("expected one vector per subject", violation_message(() ->
+            check_protocol(occasions, [2.0], [log(0.25)], [log(0.6), log(0.4)]; η = zeros(2, 8))))
     end
 
     @testset "missing methods fail with instructions" begin
