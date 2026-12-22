@@ -45,7 +45,9 @@ MuReferencing
 observation_model
 GaussianObservations
 observations
+observations(::Any, ::Any)
 observation_moments
+observation_moments(::Any, ::Any, ::Any, ::Any, ::Any)
 observation_moments_and_jacobians
 ```
 
