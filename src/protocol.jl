@@ -768,7 +768,7 @@ end
 _observation_moments(::PerSubjectEvaluation, model, i, θ, σ, η) = throw(ArgumentError(
     "$(typeof(model)) declares PerSubjectEvaluation but implements no `NLMEEstimation.observation_moments` for subject $i"))
 _observation_moments(::BatchedEvaluation, model, i, θ, σ, η) =
-    only(observation_moments(model, [i], θ, σ, reshape(η, :, 1)))
+    only(observation_moments(model, [i], θ, σ, _single_eta_batch(nlme_layout(model), η)))
 
 """
     observation_moments(model, subjects, θ, σ, H)

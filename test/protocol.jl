@@ -66,6 +66,36 @@ NE.ad_backend(c::Coupled) = RUNTIME_REVERSE
 NE.conditional_loglikelihoods(c::Coupled, subjects, θ, σ, H) =
     [conditional_loglikelihood(c.inner, i, θ, σ, H[:, k]) - sum(H)^2 for (k, i) in enumerate(subjects)]
 
+# A joint-program view of a model with Gaussian observations. Like such a model it
+# implements the batched methods alone, and it takes η only in its layout's storage:
+# a matrix, or one vector per subject of a ragged layout.
+struct JointObservations{M}
+    inner::M
+end
+NE.evaluation_style(::JointObservations) = BatchedEvaluation()
+for f in (:nsubjects, :nlme_layout, :mu_referencing, :observation_model)
+    @eval NE.$f(m::JointObservations) = NE.$f(m.inner)
+end
+function _each_subject(f, m::JointObservations, subjects, H)
+    storage = nlme_layout(m) isa RaggedNLMELayout ? AbstractVector{<:AbstractVector} : AbstractMatrix
+    H isa storage || throw(ArgumentError("η batch is a $(typeof(H)); this layout's is an $storage"))
+    return [f(i, NE._eta_column(H, k)) for (k, i) in enumerate(subjects)]
+end
+NE.conditional_loglikelihoods(m::JointObservations, subjects, θ, σ, H) =
+    _each_subject((i, η) -> conditional_loglikelihood(m.inner, i, θ, σ, η), m, subjects, H)
+function NE.conditional_loglikelihoods_and_gradients(m::JointObservations, subjects, θ, σ, H)
+    pairs = _each_subject((i, η) -> conditional_loglikelihood_and_gradient(m.inner, i, θ, σ, η),
+        m, subjects, H)
+    return first.(pairs), NE._eta_batch(nlme_layout(m), last.(pairs))
+end
+NE.observations(m::JointObservations, subjects::AbstractVector{<:Integer}) =
+    [observations(m.inner, i) for i in subjects]
+NE.observation_moments(m::JointObservations, subjects::AbstractVector{<:Integer}, θ, σ, H) =
+    _each_subject((i, η) -> observation_moments(m.inner, i, θ, σ, η), m, subjects, H)
+NE.observation_moments_and_jacobians(m::JointObservations, subjects::AbstractVector{<:Integer},
+    θ, σ, H) =
+    _each_subject((i, η) -> observation_moments_and_jacobians(m.inner, i, θ, σ, η), m, subjects, H)
+
 _cl(η, model, i, θ, σ) = conditional_loglikelihood(model, i, θ, σ, η)
 _cl_θ(θ, model, i, σ, η) = conditional_loglikelihood(model, i, θ, σ, η)
 _cl_σ(σ, model, i, θ, η) = conditional_loglikelihood(model, i, θ, σ, η)
@@ -132,6 +162,20 @@ _cl_σ(σ, model, i, θ, η) = conditional_loglikelihood(model, i, θ, σ, η)
         @test conditional_loglikelihood(joint, 8, θ_SIM, σ_SIM, Hs[:, 2]) ≈ ℓm[2]
         # Gradient-only: second order is unavailable and says so.
         @test_throws ArgumentError conditional_loglikelihood_hessian_blocks(gradient_only, subjects, θ_SIM, σ_SIM, Hs)
+    end
+
+    @testset "a batched model's observations, one subject at a time" begin
+        # The per-subject method derived from the batched one hands the model a batch
+        # of one in its layout's storage.
+        occasions = occasions_model(; gaussian = true)
+        for (inner, θi, σi, ωi) in ((model, θ_SIM, σ_SIM, ω),
+                (occasions, [2.0], [log(0.25)], [log(0.6), log(0.4)]))
+            joint = JointObservations(inner)
+            η = 0.1 .* (1:neta(NE._subject_prior(re_prior(inner, ωi), 2)))
+            @test observations(joint, 2) == observations(inner, 2)
+            @test observation_moments(joint, 2, θi, σi, η) == observation_moments(inner, 2, θi, σi, η)
+            @test check_protocol(joint, θi, σi, ωi)
+        end
     end
 
     @testset "check_protocol catches broken declarations" begin
