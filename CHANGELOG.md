@@ -14,6 +14,22 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.14
+
+- A batched model with a `RaggedNLMELayout` gets a vector of vectors from the
+  one-subject `observation_moments(model, i, …)`, as from every other call. It
+  got a one-column matrix, so `check_protocol` failed on such a model.
+- `check_protocol` makes the same checks on both layouts. Ragged models are now
+  also checked for the style each numerical M-step mode returns, for a first
+  subject whose density moves with another's η, and for non-finite observation
+  Jacobians; malformed η or mu-referencing designs raise a `ProtocolViolation`.
+  On both layouts, `subjects` must be distinct and at least one.
+- `saem` takes the same `η0` as the other estimators on an `NLMELayout`: one
+  vector per subject or an `EBEResult`, not only a matrix.
+- `focei` refuses an empty `subjects` instead of fitting a constant.
+- The help of `observations`, `observation_moments` and
+  `observation_moments_and_jacobians` includes their batched methods.
+
 ## 0.2.13
 
 - `OneCompartmentOral` now evaluates the concentration and its first
