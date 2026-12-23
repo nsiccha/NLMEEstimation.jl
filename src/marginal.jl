@@ -152,7 +152,7 @@ function _marginal_points(a::ImportanceSampling, rng, d, logdet_A)
         else
             s = sqrt(ν / sum(abs2, randn(rng, Int(ν))))
             z .*= s
-            logq = _loggamma_half(Int(ν) + d) - _loggamma_half(Int(ν)) -
+            logq = loggamma((ν + d) / 2) - loggamma(ν / 2) -
                 d * log(ν * π) / 2 - (ν + d) * log1p(sum(abs2, z) / ν) / 2
         end
         offset[j] = -log(K) - (logq - logdet_A - d * log(a.scale))
@@ -165,7 +165,7 @@ function _marginal_points(a::AdaptiveGaussHermite, rng, d, logdet_A)
     big(a.nodes)^d <= a.max_points || throw(ArgumentError(
         "AdaptiveGaussHermite with $(a.nodes) nodes needs $(a.nodes)^$d points for a subject with $d random effects (max_points = $(a.max_points)); use fewer nodes or ImportanceSampling"))
     npoints = a.nodes^d
-    x, w = _gauss_hermite(a.nodes)
+    x, w = gausshermite(a.nodes)
     Z = zeros(d, npoints)
     offset = zeros(npoints)
     # Point j's node per dimension, the first dimension varying fastest; no tuple of
@@ -179,20 +179,6 @@ function _marginal_points(a::AdaptiveGaussHermite, rng, d, logdet_A)
             d * log(2) / 2 + logdet_A
     end
     return Z, offset
-end
-
-# Gauss–Hermite nodes and weights for ∫ f(x) exp(-x²) dx (Golub–Welsch).
-function _gauss_hermite(n::Integer)
-    E = eigen(SymTridiagonal(zeros(n), [sqrt(k / 2) for k in 1:n-1]))
-    return E.values, sqrt(π) .* E.vectors[1, :] .^ 2
-end
-
-# log Γ(k/2) for a positive integer k.
-function _loggamma_half(k::Integer)
-    k > 0 || throw(DomainError(k, "log Γ(k/2) needs a positive integer k"))
-    iseven(k) && return sum(log, 1:(k ÷ 2 - 1); init = 0.0)
-    m = (k - 1) ÷ 2
-    return sum(log, 1:2m; init = 0.0) - m * log(4) - sum(log, 1:m; init = 0.0) + log(π) / 2
 end
 
 # η Hessian blocks of the complete-data log-density at `points` (one vector per

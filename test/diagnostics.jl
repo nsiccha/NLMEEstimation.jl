@@ -8,21 +8,6 @@ import NLMEEstimation as NE
 isdefined(@__MODULE__, :TestCommon) || include("common.jl")
 using .TestCommon
 
-@testset "residual diagnostics: normal quantile (AS 241)" begin
-    q = NE._normal_quantile
-    # Reference values Φ⁻¹(p) to double precision.
-    for (p, x) in ((0.5, 0.0), (0.975, 1.959963984540054), (0.95, 1.6448536269514722),
-            (0.9, 1.2815515655446004), (0.99, 2.3263478740408408),
-            (0.999, 3.090232306167813), (0.8413447460685429, 1.0),
-            (1e-10, -6.361340902404056))
-        @test q(p) ≈ x atol = 1e-13
-        # `1 - p` itself rounds; at p = 1e-10 that alone moves Φ⁻¹ by ~1e-8.
-        @test q(1 - p) ≈ -x atol = 1e-7
-    end
-    @test_throws DomainError q(0.0)
-    @test_throws DomainError q(1.0)
-end
-
 # Linear Gaussian: the linearization is exact, so CWRES is the subject's
 # observation vector standardized by its exact marginal mean and covariance.
 function growth_exact_cwres(m, θ, σ, ω, i)
