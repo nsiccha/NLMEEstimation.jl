@@ -43,6 +43,9 @@ using SparseArrays: SparseMatrixCSC, sparse
 import SparseMatrixColorings as SMC
 import ADTypes
 import DifferentiationInterface as DI
+using FastGaussQuadrature: gausshermite
+using SpecialFunctions: loggamma
+using StatsFuns: norminvcdf
 import NLopt
 import LogDensityProblems as LDP
 import WarmupHMC
