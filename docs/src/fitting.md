@@ -47,7 +47,7 @@ SAEM alternates transitions for subject effects with population updates. [`SAEMO
 | [`DualAveragingMALA`](@ref) | Effect gradients | Adapted step sizes and acceptance |
 | [`WarmupHMCNUTS`](@ref) | Effect gradients | Divergences and kernel diagnostics |
 
-`WarmupHMCNUTS` initializes with Pathfinder and adapts continuously as population parameters move. Its current constructor accepts `target_acceptance_rate`, `max_tree_depth` and `threads`. Threaded subject evaluation requires a model whose evaluation is thread-safe; `check_protocol(...; threads=true)` exercises that property.
+`WarmupHMCNUTS` initializes with Pathfinder and adapts continuously as population parameters move. Its current constructor accepts `target_acceptance_rate`, `max_tree_depth` and `threads`. Threaded subject evaluation requires a model whose evaluation is thread-safe; `check_protocol(...; threads=true)` exercises that property, for the model's own density and, where the model integrates families, for `laplace_conditionals_and_gradients`.
 
 ## Stopping information
 

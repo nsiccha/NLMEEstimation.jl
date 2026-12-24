@@ -24,7 +24,7 @@ export θ_SIM, σ_SIM, Ω_SIM, simulated_model, θ_THEOPH, σ_THEOPH, Ω_THEOPH,
     occasions_exact_nested, occasions_unit_posterior, DoubleWell, SteepWell, GradientOnly,
     SparseDeclared, NestedWells, nested_wells, QuadraticEta, occasions_pattern, occasions_sparse, OccasionsBlocks, PoissonOccasions,
     poisson_model, poisson_sparse, poisson_exact, LinearIntegrated, Lockstep,
-    gradient_batches, BoundedFirst
+    gradient_batches, BoundedFirst, holds_floor
 
 # The promised configuration: Enzyme reverse mode with static activity analysis (DI
 # selects forward-over-reverse for Hessians of `AutoEnzyme()`). The package's own
@@ -181,6 +181,15 @@ NE.conditional_loglikelihood_and_population_gradient(m::SparseDeclared, i::Integ
     NE.conditional_loglikelihood_and_population_gradient(m.inner, i, θ, σ, η)
 NE.provides_eta_hessian(::SparseDeclared) = false
 NE.eta_hessian_sparsity(m::SparseDeclared, i) = m.pattern(i)
+
+# Whether every family of Ω is finite with its smallest eigenvalue at least `floor`,
+# read from the Cholesky factor L: the formed product L Lᵀ resolves its eigenvalues
+# only to about eps·‖Ω‖, which at a large scale exceeds the floor.
+holds_floor(layout, ω, floor) =
+    all(NE._family_matrices(layout, NE.omega_cholesky(layout, ω))) do L
+        all(isfinite, L) && all(isfinite, L * L') &&
+            minimum(abs, diag(L))^2 >= floor && minimum(svdvals(Matrix(L)))^2 >= floor
+    end
 
 # Typical-value parameters of the standard one-compartment Theoph fit (no weight
 # effect), additive error.

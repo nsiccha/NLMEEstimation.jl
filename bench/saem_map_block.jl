@@ -31,6 +31,8 @@ using Statistics
 import Optim
 import ForwardDiff
 using ADTypes: AutoForwardDiff
+include(joinpath(@__DIR__, "..", "test", "common.jl"))
+using .TestCommon: holds_floor
 
 struct MapProbe{Legacy}
     t::Vector{Vector{Float64}}
@@ -126,7 +128,7 @@ function legacy_map_block(model, layout, θ, σ, ω, indices, design, mean_phi,
         θz, ωz = point(z)
         return first(gaussian(z)) + NE._saem_prior_value(model, θz, σ, ωz)
     end
-    admissible(z) = NE._omega_admissible(layout, constraints, last(point(z)), floor)
+    admissible(z) = holds_floor(layout, last(point(z)), floor)
     z0 = vcat(θ[indices], NE._free_omega(constraints, ω))
     C = NE._saem_difference_curvature(identified === nothing ? gaussian : objective, z0)
     F = C === nothing ? nothing : cholesky(C; check = false)

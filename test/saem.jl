@@ -198,7 +198,7 @@ end
     mean_phi = reshape([1.0, 3.0], 1, 2)
     second_phi = reshape([1.0, 9.0], 1, 1, 2)
     θ, Ω = NE._saem_gaussian_mstep(layout, [0.0], ones(1, 1), [1],
-        [ones(1, 1), ones(1, 1)], mean_phi, second_phi, 1e-8)
+        [ones(1, 1), ones(1, 1)], mean_phi, second_phi, 1e-8, 1:2)
     @test θ ≈ [2.0]
     @test Ω ≈ ones(1, 1)
 end
@@ -278,9 +278,9 @@ NE.population_logprior_and_gradient(m::CovariateGrowth, θ, σ, ω) =
     end
     θ0, Ω0 = zeros(3), Matrix(0.25I, 2, 2)
     gaussian(θ, Ω) = first(NE._saem_gaussian_map_value_gradient(layout, θ,
-        omega_parameters(layout, Ω), 1:3, design, mean_phi, second_phi))
-    θ1, Ω1 = NE._saem_gaussian_mstep(layout, θ0, Ω0, 1:3, design, mean_phi, second_phi, 1e-8)
-    θ2, Ω2 = NE._saem_gaussian_mstep(layout, θ1, Ω1, 1:3, design, mean_phi, second_phi, 1e-8)
+        omega_parameters(layout, Ω), 1:3, design, mean_phi, second_phi, 1:3))
+    θ1, Ω1 = NE._saem_gaussian_mstep(layout, θ0, Ω0, 1:3, design, mean_phi, second_phi, 1e-8, 1:3)
+    θ2, Ω2 = NE._saem_gaussian_mstep(layout, θ1, Ω1, 1:3, design, mean_phi, second_phi, 1e-8, 1:3)
     @test gaussian(θ1, Ω1) > gaussian(θ0, Ω0)
     # The step stopped on its budget, not at the maximizer: the next one moves on.
     @test gaussian(θ2, Ω2) > gaussian(θ1, Ω1) + 0.1
@@ -288,7 +288,7 @@ NE.population_logprior_and_gradient(m::CovariateGrowth, θ, σ, ω) =
     @test eigmin(Symmetric(Ω1)) >= 1e-8
     ragged = RaggedNLMELayout(ntheta = 3, nsigma = 0, family_sizes = [2],
         subject_families = [[1], [1], [1]])
-    θr, Ωr = NE._ragged_gaussian_mstep(ragged, θ0, [Ω0], 1:3, design,
+    θr, Ωr = NE._saem_gaussian_mstep(ragged, θ0, [Ω0], 1:3, design,
         collect(eachcol(mean_phi)), [[second_phi[:, :, k]] for k in 1:3], 1e-8, 1:3)
     @test θr ≈ θ1
     @test only(Ωr) ≈ Ω1
@@ -323,16 +323,16 @@ end
         second_phi[:, :, k] = mean_phi[:, k] * mean_phi[:, k]' + [0.2 0.03; 0.03 0.1]
     end
     θ0, Ω0 = [0.5, 0.2, -0.3, 0.4, 0.1], Matrix(0.25I, 2, 2)
-    θ1, Ω1 = NE._saem_gaussian_mstep(layout, θ0, Ω0, 1:5, design, mean_phi, second_phi, 1e-8)
+    θ1, Ω1 = NE._saem_gaussian_mstep(layout, θ0, Ω0, 1:5, design, mean_phi, second_phi, 1e-8, 1:3)
     @test N' * θ1 ≈ N' * θ0
     _, gμ, _ = NE._saem_gaussian_map_value_gradient(layout, θ1,
-        omega_parameters(layout, Ω1), 1:5, design, mean_phi, second_phi)
+        omega_parameters(layout, Ω1), 1:5, design, mean_phi, second_phi, 1:3)
     # μ maximizes at the previous Ω of the alternation, which then moved < 1e-8.
     @test maximum(abs, gμ) < 1e-6
     @test isposdef(Symmetric(Ω1))
     ragged = RaggedNLMELayout(ntheta = 5, nsigma = 0, family_sizes = [2],
         subject_families = [[1], [1], [1]])
-    θr, Ωr = NE._ragged_gaussian_mstep(ragged, θ0, [Ω0], 1:5, design,
+    θr, Ωr = NE._saem_gaussian_mstep(ragged, θ0, [Ω0], 1:5, design,
         collect(eachcol(mean_phi)), [[second_phi[:, :, k]] for k in 1:3], 1e-8, 1:3)
     @test θr ≈ θ1
     @test only(Ωr) ≈ Ω1
@@ -512,18 +512,19 @@ end
 end
 
 @testset "SAEM MALA Hessian metric" begin
+    # The proposal covariance is the inverse complete-data curvature, or the
+    # starting Ω for a model with no η Hessian.
+    kernel = DualAveragingMALA(metric = :hessian)
+    covariance(model, θ, σ, prior) = begin
+        L = only(NE._saem_mala_metrics(kernel, model, [1], θ, σ, prior, zeros(1, 1)))
+        L * L'
+    end
     model = LinearSAEM([[1.0, 2.0]])
-    prior = re_prior(model, [log(0.5)])
-    scale = NE._saem_hessian_metric(model, 1, [0.0], [log(0.5)], prior, [0.0])
-    @test size(scale) == (1, 1)
-    @test scale[1, 1] ≈ 1 / (2 / 0.5^2 + 1 / 0.5^2)
-    @test NE._saem_hessian_metric(model, 1, [0.0], [log(0.5)], prior,
-        [0.0]; diagonal=true) ≈ [scale[1, 1]]
+    @test covariance(model, [0.0], [log(0.5)], re_prior(model, [log(0.5)])) ≈
+        fill(1 / (2 / 0.5^2 + 1 / 0.5^2), 1, 1)
     no_hessian = FlatBatchedSAEM(1, Ref(0))
-    @test NE._saem_hessian_metric(no_hessian, 1, Float64[], Float64[],
-        re_prior(no_hessian, [log(0.5)]), [0.0]) ≈ fill(0.25, 1, 1)
-    @test NE._saem_hessian_metric(no_hessian, 1, Float64[], Float64[],
-        re_prior(no_hessian, [log(0.5)]), [0.0]; diagonal=true) ≈ [0.25]
+    @test covariance(no_hessian, Float64[], Float64[], re_prior(no_hessian, [log(0.5)])) ≈
+        fill(0.25, 1, 1)
 end
 
 @testset "SAEM linear Gaussian recovery" begin
@@ -654,12 +655,12 @@ end
     for (j, Φ) in enumerate(draws)
         NE._saem_moments!(mean_phi, second_phi, Φ, 1 / j)
     end
-    θ1, Ω1 = NE._saem_closed_form_mstep(layout, [0.0, 0.0], Matrix(1.0I, 2, 2), [1, 2],
+    θ1, Ω1 = NE._saem_gaussian_mstep(layout, [0.0, 0.0], Matrix(1.0I, 2, 2), [1, 2],
         design, mean_phi, second_phi, 1e-8, 1:3, nothing)
     δ = [0.3, -0.2]
     bank = deepcopy(draws)
     NE._saem_transport!(mean_phi, second_phi, bank, design, δ)
-    θ2, Ω2 = NE._saem_closed_form_mstep(layout, θ1, Ω1, [1, 2], design, mean_phi,
+    θ2, Ω2 = NE._saem_gaussian_mstep(layout, θ1, Ω1, [1, 2], design, mean_phi,
         second_phi, 1e-8, 1:3, nothing)
     @test θ2 ≈ θ1 + δ
     @test Ω2 ≈ Ω1
@@ -674,11 +675,11 @@ end
         NE._saem_moments!(rmean, rsecond, Φ, 1 / j)
     end
     rΩ = [ones(1, 1)]
-    θr1, Ωr1 = NE._saem_closed_form_mstep(ragged, [0.0], rΩ, [1], rdesign, rmean,
+    θr1, Ωr1 = NE._saem_gaussian_mstep(ragged, [0.0], rΩ, [1], rdesign, rmean,
         rsecond, 1e-8, 1:3, nothing)
     rbank = deepcopy(rdraws)
     NE._saem_transport!(rmean, rsecond, rbank, rdesign, [0.4])
-    θr2, Ωr2 = NE._saem_closed_form_mstep(ragged, θr1, Ωr1, [1], rdesign, rmean,
+    θr2, Ωr2 = NE._saem_gaussian_mstep(ragged, θr1, Ωr1, [1], rdesign, rmean,
         rsecond, 1e-8, 1:3, nothing)
     @test θr2 ≈ θr1 .+ 0.4
     @test Ωr2[1] ≈ Ωr1[1]

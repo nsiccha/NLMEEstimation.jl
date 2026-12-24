@@ -24,12 +24,8 @@ function NE.conditional_loglikelihoods_and_gradients(m::BatchedGaussianMALA,
         reshape([-m.precision[i] * (H[1, j] - m.y[i])
             for (j, i) in enumerate(ids)], 1, :)
 end
-function NE.conditional_loglikelihood_gradient_and_hessian(m::BatchedGaussianMALA,
-        i, θ, σ, η)
-    d = η[1] - m.y[i]
-    return -0.5 * m.precision[i] * d^2, [-m.precision[i] * d],
-        fill(-m.precision[i], 1, 1)
-end
+NE.conditional_loglikelihood_hessian_blocks(m::BatchedGaussianMALA, ids, θ, σ, H) =
+    [fill(-m.precision[i], 1, 1) for i in ids]
 
 struct DomainBatchedMALA end
 NE.nsubjects(::DomainBatchedMALA) = 2

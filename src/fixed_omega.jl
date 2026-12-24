@@ -383,8 +383,9 @@ function _check_fixed_omega(violation, model, layout, ω)
     return nothing
 end
 
-# `_omega_admissible` for the partially fixed families alone: the MAP Gaussian
-# block's floor-free coordinates hold the floor of the others by construction.
+# Whether every partially fixed family holds the floor. The MAP Gaussian block's
+# floor-free coordinates hold the unconstrained families' by construction, and a
+# fully fixed family is the model's value.
 _partial_families_admissible(layout, ::Nothing, ω, floor) = all(isfinite, ω)
 function _partial_families_admissible(layout, c::_OmegaConstraints, ω, floor)
     all(isfinite, ω) || return false
@@ -396,26 +397,9 @@ function _partial_families_admissible(layout, c::_OmegaConstraints, ω, floor)
     return true
 end
 
-# The SAEM covariance floor applies to estimated parts only: the eigenvalues of
-# an unconstrained family, the estimated variances of a partially fixed one, and
-# the eigenvalues of its estimated correlation. A fully fixed family is the
-# model's value.
-_omega_admissible(layout, ::Nothing, ω, floor) = _saem_omega_above_floor(layout, ω, floor)
-function _omega_admissible(layout, c::_OmegaConstraints, ω, floor)
-    all(isfinite, ω) || return false
-    for (f, fam) in enumerate(c.families)
-        k = c.sizes[f]
-        segment = view(ω, c.ranges[f])
-        if fam === nothing
-            _factor_above_floor(omega_cholesky(NLMELayout(0, 0, [k]), segment),
-                floor) || return false
-        elseif !fam.fully_fixed
-            _partial_family_admissible(fam, segment, k, floor) || return false
-        end
-    end
-    return true
-end
-
+# The SAEM covariance floor of a partially fixed family applies to its estimated
+# parts only: its estimated variances, and the eigenvalues of its estimated
+# correlation.
 function _partial_family_admissible(fam::_FixedFamily, segment, k, floor)
     s, m = _scale_coordinates(segment, k)
     all(isfinite, s) && all(isfinite, m) || return false

@@ -120,6 +120,31 @@ function NE.conditional_loglikelihood_and_gradient(m::SharedBuffer, i::Integer, 
     return NE.conditional_loglikelihood_and_gradient(m.inner, i, θ, σ, copy(m.buffer))
 end
 
+# Integrates families itself, with a thread-safe density of its own but one shared
+# result behind its Laplace conditionals, as a model with one prepared Laplace
+# problem has: an overlapping call replaces the value before it is read back.
+struct SharedLaplace{M} <: Forwarding
+    inner::M
+    last::Base.RefValue{Float64}
+end
+NE.integrated_families(m::SharedLaplace) = NE.integrated_families(m.inner)
+NE.conditional_loglikelihood_and_gradient(m::SharedLaplace, i::Integer, θ, σ, η) =
+    NE.conditional_loglikelihood_and_gradient(m.inner, i, θ, σ, η)
+for f in (:laplace_conditionals, :laplace_conditional_moments,
+        :laplace_conditionals_and_population_gradient)
+    @eval NE.$f(m::SharedLaplace, families, subjects, θ, σ, ω, H) =
+        NE.$f(m.inner, families, subjects, θ, σ, ω, H)
+end
+function NE.laplace_conditionals_and_gradients(m::SharedLaplace, families, subjects, θ, σ, ω, H)
+    ℓ, G = NE.laplace_conditionals_and_gradients(m.inner, families, subjects, θ, σ, ω, H)
+    for k in eachindex(ℓ)
+        m.last[] = ℓ[k]
+        yield()
+        ℓ[k] = m.last[]
+    end
+    return ℓ, G
+end
+
 if Threads.nthreads() == 1
     @testset "WarmupHMCNUTS(threads = true) in a one-thread process" begin
         model = growth_model()
@@ -261,6 +286,25 @@ else
             end
             @test err isa ProtocolViolation
             @test err isa ProtocolViolation && occursin("concurrent", err.message)
+        end
+
+        # The chains of a fit with integrated families evaluate the Laplace
+        # conditionals, so those are what must stand concurrent calls.
+        @testset "check_protocol tries the integrated families' conditionals at once" begin
+            safe = LinearIntegrated(occasions, [2])
+            @test check_protocol(safe, THREADS_OCCASIONS...; threads = true)
+            shared = SharedLaplace(safe, Ref(0.0))
+            @test check_protocol(shared, THREADS_OCCASIONS...)
+            # Not sampled, or not integrated: no chain calls the shared conditionals.
+            @test check_protocol(shared, THREADS_OCCASIONS...; threads = true, integrated = Int[])
+            err = try
+                check_protocol(shared, THREADS_OCCASIONS...; threads = true)
+                nothing
+            catch caught
+                caught
+            end
+            @test err isa ProtocolViolation
+            @test err isa ProtocolViolation && occursin("families [2] integrated", err.message)
         end
     end
 end

@@ -6,6 +6,7 @@ using Test
 import ForwardDiff
 import NLMEEstimation as NE
 import Optim
+using SparseArrays: sparse
 isdefined(@__MODULE__, :TestCommon) || include("common.jl")
 using .TestCommon: GROWTH_LAYOUT, LinearGrowth, growth_model, RaggedOccasions,
     occasions_model, occasions_exact, occasions_exact_nested, occasions_unit_posterior,
@@ -127,31 +128,63 @@ end
 end
 
 @testset "MALA's Hessian metric from a declared η Hessian pattern; NUTS asks for none" begin
-    # A model that declares `eta_hessian_sparsity` gives MALA's `:hessian` metric
-    # from its sparse Hessian (the diagonal of the inverse curvature) rather than
-    # from dense Hessian blocks, which for a subject with thousands of nested
-    # effects would be an n × n matrix. A model that declares nothing and has no
-    # Hessian blocks keeps the prior variances.
+    # A model that declares `eta_hessian_sparsity` gives MALA's `:hessian` metric its
+    # inverse curvature through a sparse Cholesky factor, never an n × n matrix for
+    # a subject with n nested effects. One that declares nothing and has
+    # no Hessian blocks keeps the starting Ω.
     inner = occasions_model(seed = 3, units = [150, 300, 600])
     model = occasions_sparse(inner)
     x = [2.0, log(0.25), log(0.6), log(0.4)]
     prior = re_prior(model, x[3:4])
     s2, a2, b2 = exp(2x[2]), exp(2x[3]), exp(2x[4])
-    η = zeros(1 + length(inner.y[2]))
-    counts = length.(inner.y[2])
-    exact_diagonal = vcat(sum(counts) / s2 + 1 / a2, counts ./ s2 .+ 1 / b2)
-    metric = NE._saem_hessian_metric(model, 2, x[1:1], x[2:2], prior, η; diagonal = true)
-    @test metric ≈ inv.(exact_diagonal) rtol = 1e-8
-    @test NE._saem_hessian_metric(inner, 2, x[1:1], x[2:2], prior, η; diagonal = true) ==
-        NE._prior_variances(prior, 2)
+    H = [zeros(1 + length(y)) for y in inner.y]
+    curvature = map(inner.y) do y
+        counts = length.(y)
+        A = Matrix(Diagonal(vcat(sum(counts) / s2 + 1 / a2, counts ./ s2 .+ 1 / b2)))
+        A[1, 2:end] = A[2:end, 1] = counts ./ s2
+        A
+    end
+    mala = DualAveragingMALA(metric = :hessian)
+    metrics(m) = NE._saem_mala_metrics(mala, m, 1:3, x[1:1], x[2:2], prior, H)
+    sparse_metrics = metrics(model)
+    rng = Xoshiro(4)
+    for (L, A) in zip(sparse_metrics, curvature)
+        g, z = randn(rng, size(A, 1)), randn(rng, size(A, 1))
+        @test L isa NE._SparseCurvatureFactor
+        @test NE._metric_times(L, g) ≈ A \ g rtol = 1e-6
+        @test NE._factor_solve(L, NE._factor_times(L, z)) ≈ z
+        @test sum(abs2, NE._factor_solve(L, g)) ≈ dot(g, A, g) rtol = 1e-6
+        @test dot(NE._factor_times(L, z), A, NE._factor_times(L, z)) ≈ dot(z, z) rtol = 1e-6
+    end
+    @test all(L -> L isa NE._RaggedSubjectPrior, metrics(inner))
     # A model that also provides dense Hessians (BRM's adapter) gets the same sparse
-    # metric and forms none of them; without a declared pattern its metric is read
-    # off a dense one.
+    # metric and forms none of them; without a declared pattern its metric is the
+    # inverse of its dense one.
     blocks, undeclared = OccasionsBlocks(inner), OccasionsBlocks(inner; declared = false)
-    @test NE._saem_hessian_metric(blocks, 2, x[1:1], x[2:2], prior, η; diagonal = true) == metric
-    @test NE._saem_hessian_metric(undeclared, 2, x[1:1], x[2:2], prior, η; diagonal = true) ≈
-        inv.(exact_diagonal) rtol = 1e-12
-    @test (blocks.dense_hessians[], undeclared.dense_hessians[]) == (0, 1)
+    @test all(a.lower == b.lower && a.permutation == b.permutation
+        for (a, b) in zip(metrics(blocks), sparse_metrics))
+    @test all(L * L' ≈ inv(A) for (L, A) in zip(metrics(undeclared), curvature))
+    @test (blocks.dense_hessians[], undeclared.dense_hessians[]) == (0, 3)
+    # Where the curvature is indefinite, or below `curvature_floor`, the prior
+    # precision is added until it is not.
+    p1, floor = NE._subject_prior(prior, 1), 1e-4
+    for shift in (1.5 * curvature[1][2, 2], minimum(eigvals(Symmetric(curvature[1]))) - floor / 2)
+        L = NE._curvature_factor(sparse(shift * I - curvature[1]), p1, floor)
+        A = inv(stack(e -> NE._metric_times(L, e), eachcol(Matrix(1.0I, size(curvature[1])...))))
+        @test eigmin(Symmetric(A)) >= floor * (1 - 1e-6)
+        @test A - curvature[1] + shift * I ≈
+            (A - curvature[1] + shift * I)[2, 2] * b2 * Matrix(NE._precision_matrix(p1))
+    end
+    # The fits run on that metric: the block-providing model's equals the
+    # gradient-only one's without a dense Hessian, and neither is the fit on the
+    # starting Ω, which the same model without a pattern gets.
+    mala_fit(m) = saem(m, OCCASIONS_θ0, OCCASIONS_σ0, OCCASIONS_ω0; rng = Xoshiro(2),
+        kernel = mala, options = SAEMOptions(iterations = 4, burnin = 2, mcmc_burnin = 2))
+    blocks.dense_hessians[] = 0
+    declared_fit = mala_fit(model)
+    @test mala_fit(blocks).eta == declared_fit.eta
+    @test blocks.dense_hessians[] == 0
+    @test mala_fit(inner).eta != declared_fit.eta
     nuts = WarmupHMCNUTS(max_tree_depth = 6)
     # SAEM with NUTS asks for no η Hessian at all, pattern or not: the fits of the
     # block-providing models equal the gradient-only declared model's, and the

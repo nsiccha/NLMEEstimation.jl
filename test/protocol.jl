@@ -124,6 +124,13 @@ end
 NE.observation_moments_and_jacobians(m::Broken{:jacobian}, subjects::AbstractVector{<:Integer},
     θ, σ, H) = [(μ, v, NaN .* Jμ, Jv)
         for (μ, v, Jμ, Jv) in observation_moments_and_jacobians(m.inner, subjects, θ, σ, H)]
+# Finite Jacobians that are not the moments' derivatives, the mean's or the variance's.
+NE.observation_moments_and_jacobians(m::Broken{:mean_jacobian}, subjects::AbstractVector{<:Integer},
+    θ, σ, H) = [(μ, v, 2 .* Jμ, Jv)
+        for (μ, v, Jμ, Jv) in observation_moments_and_jacobians(m.inner, subjects, θ, σ, H)]
+NE.observation_moments_and_jacobians(m::Broken{:variance_jacobian}, subjects::AbstractVector{<:Integer},
+    θ, σ, H) = [(μ, v, Jμ, Jv .+ 0.01)
+        for (μ, v, Jμ, Jv) in observation_moments_and_jacobians(m.inner, subjects, θ, σ, H)]
 function NE.mu_referencing(m::Broken{:mu_rows})
     mr = mu_referencing(m.inner)
     return MuReferencing(mr.theta_indices, [X[1:end-1, :] for X in mr.design])
@@ -240,6 +247,10 @@ _cl_σ(σ, model, i, θ, η) = conditional_loglikelihood(model, i, θ, σ, η)
                 check(Broken(:mode_style, joint)))
             @test occursin("changing the other subjects' η", check(Broken(:first_coupled, joint)))
             @test occursin("non-finite entries", check(Broken(:jacobian, joint)))
+            @test occursin("Jacobian of the observation means does not match",
+                check(Broken(:mean_jacobian, joint)))
+            @test occursin("Jacobian of the observation variances does not match",
+                check(Broken(:variance_jacobian, joint)))
             @test occursin("rows; neta", check(Broken(:mu_rows, joint)))
             sizes = [neta(NE._subject_prior(re_prior(inner, ωi), i)) for i in 1:2]
             η = [zeros(k) for k in sizes]

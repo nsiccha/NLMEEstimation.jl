@@ -244,7 +244,7 @@ NE.population_prior_provenance(::RaggedMAPFixture) = "synthetic Normal(0, 0.5) c
         for (i, D) in enumerate([Diagonal([4.0, 1.0]) |> Matrix,
             Diagonal([9.0, 4.0, 9.0, 16.0]) |> Matrix,
             Diagonal([16.0, 25.0, 36.0]) |> Matrix])]
-    _, pooled = NE._ragged_gaussian_mstep(layout, Float64[], omega_matrix(layout, ω),
+    _, pooled = NE._saem_gaussian_mstep(layout, Float64[], omega_matrix(layout, ω),
         Int[], [zeros(neta(layout, i), 0) for i in 1:3],
         [zeros(neta(layout, i)) for i in 1:3], family_moments, 1e-8, 1:3)
     @test pooled[1][1, 1] ≈ (4 + 9 + 16) / 3

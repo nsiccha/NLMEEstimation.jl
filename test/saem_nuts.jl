@@ -32,8 +32,6 @@ end
     lp, g = LDP.logdensity_and_gradient(target, q)
     @test lp ≈ LDP.logdensity(target, q)
     @test g[1] ≈ model.y[1] - q[1] - q[1] / 0.7^2
-    @test NE._saem_hessian_metric(model, 1, Float64[], Float64[], prior, q)[1, 1] ≈
-        1 / (1 + 1 / 0.7^2)
 
     fit = saem(model, Float64[], Float64[], [log(0.7)]; rng=MersenneTwister(42),
         options=SAEMOptions(iterations=3, burnin=1, mcmc_burnin=0,

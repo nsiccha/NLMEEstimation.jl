@@ -163,13 +163,6 @@ function _precision_matrix(p::_RaggedSubjectPrior)
     return sparse(rows, columns, values, neta(p), neta(p))
 end
 
-# The prior variances of subject i's η, the diagonal of Ω_i.
-_factor_row_variances(L) = [sum(abs2(L[j, k]) for k in 1:j) for j in axes(L, 1)]
-_prior_variances(prior::NormalREPrior, i) = _factor_row_variances(prior.cholesky_factor)
-_prior_variances(prior::RaggedNormalREPrior, i) = reduce(vcat,
-    [_factor_row_variances(prior.cholesky_factors[family])
-        for (family, _) in _ragged_subject_blocks(prior.layout, i)])
-
 complete_data_loglikelihood(model, i, θ, σ, prior::RaggedNormalREPrior, η) =
     conditional_loglikelihood(model, i, θ, σ, η) + re_logprior(prior, i, η)
 

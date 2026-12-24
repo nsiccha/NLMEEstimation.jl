@@ -470,6 +470,9 @@ start the mode search.
 
 SAEM's chains sample the sampled entries against `ℓ` plus their prior, so a
 mode search warm-started from `H` must make `ℓ` a smooth function of them.
+With [`WarmupHMCNUTS`](@ref)`(threads = true)` each chain calls this method for its
+own subject, all of them at once, so it must not write to state that two calls
+share. [`check_protocol`](@ref)`(...; threads = true)` tries that out.
 """
 laplace_conditionals_and_gradients(model, integrated, subjects, θ, σ, ω, H) =
     throw(ArgumentError("$(typeof(model)) integrates families $integrated but implements no " *

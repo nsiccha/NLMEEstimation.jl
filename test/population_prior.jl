@@ -4,6 +4,8 @@ using Random
 using LinearAlgebra
 using ADTypes: AutoEnzyme
 using Enzyme
+isdefined(@__MODULE__, :TestCommon) || include("common.jl")
+using .TestCommon: holds_floor
 import Optim
 import NLMEEstimation as NE
 
@@ -225,15 +227,15 @@ end
     end
     design = [Matrix{Float64}(I, 2, 2) for _ in 1:3]
     θ, Ω = NE._saem_gaussian_mstep(layout, [0.0, 0.0], Matrix(1.0I, 2, 2), [1, 2],
-        design, mean_phi, second_phi, 1e-8)
+        design, mean_phi, second_phi, 1e-8, 1:3)
     σ = [-0.3]
     ω = omega_parameters(layout, Ω)
     θmap, ωmap = NE._saem_gaussian_map_block(model, layout, θ, σ, ω, [1, 2], design,
         mean_phi, second_phi, 1:3, 1e-8, nothing)
     posterior(θ, ω) = first(NE._saem_gaussian_map_value_gradient(layout, θ, ω,
-        [1, 2], design, mean_phi, second_phi)) + population_logprior(model, θ, σ, ω)
+        [1, 2], design, mean_phi, second_phi, 1:3)) + population_logprior(model, θ, σ, ω)
     _, gμ, gω = NE._saem_gaussian_map_value_gradient(layout, θmap, ωmap, [1, 2],
-        design, mean_phi, second_phi)
+        design, mean_phi, second_phi, 1:3)
     _, pθ, _, pω = population_logprior_and_gradient(model, θmap, σ, ωmap)
     @test maximum(abs, vcat(gμ + pθ, gω + pω)) < 1e-6
     @test posterior(θmap, ωmap) > posterior(θ, ω)
@@ -246,19 +248,6 @@ end
     # the formed Ω passed some of these, and the Gaussian term then threw
     # LAPACKException out of `saem`.
     layout = NLMELayout(0, 0, [2])
-    ragged = RaggedNLMELayout(0, 0, [2], [[1], [1], [1]])
-    constrained = NLMELayout(0, 0, [1, 2])
-    constraints = NE._omega_constraints(constrained, [1 => FixedOmega(sd = [0.3])])
-    admissible(ω) = (NE._omega_admissible(layout, nothing, ω, 1e-8),
-        NE._saem_omega_above_floor(ragged, ω, 1e-8),
-        NE._omega_admissible(constrained, constraints, vcat(log(0.3), ω), 1e-8))
-    for a in range(-2, 12, length = 15), c in (0.0, 1e4, -1e6), b in (-800.0, -40.0)
-        @test admissible([a, c, b]) == (false, false, false)
-    end
-    # Large scales, and a variance near the floor beside one, are above it.
-    for ω in ([0.0, 0.5, 0.0], [log(1e3), 0.0, log(1e3)], [log(1e6), 0.0, log(1e-3)])
-        @test admissible(ω) == (true, true, true)
-    end
     # The line search through the Gaussian term, with a first step onto such a
     # trial: the expected statistics shrink Ω and turn its correlation, so the
     # gradient points the way the step goes in every coordinate.
@@ -268,7 +257,7 @@ end
     design = [zeros(2, 0) for _ in 1:3]
     function objective(ω)
         value, _, gradient = NE._saem_gaussian_map_value_gradient(layout, Float64[], ω,
-            Int[], design, mean_phi, second_phi)
+            Int[], design, mean_phi, second_phi, 1:3)
         return value, gradient
     end
     ω0 = omega_parameters(layout, Ω0)
@@ -277,9 +266,9 @@ end
         step = [a, copysign(c, g0[2]), -800.0] - ω0
         @test all(>(0), step ./ g0)
         ω = NE._bfgs_ascent(objective, ω0, 20,
-            ω -> NE._omega_admissible(layout, nothing, ω, 1e-8);
+            ω -> holds_floor(layout, ω, 1e-8);
             screen = first ∘ objective, inverse_hessian = Diagonal(step ./ g0))
-        @test NE._omega_admissible(layout, nothing, ω, 1e-8)
+        @test holds_floor(layout, ω, 1e-8)
         @test first(objective(ω)) > first(objective(ω0))
     end
 end
@@ -345,14 +334,14 @@ end
     end
     design = [Matrix{Float64}(I, 2, 2) for _ in 1:2]
     value, gθ, gω = NE._saem_gaussian_map_value_gradient(layout, θ, ω,
-        [1, 2], design, mean_phi, second_phi)
+        [1, 2], design, mean_phi, second_phi, 1:2)
     @test isfinite(value)
     x = vcat(θ, ω)
     for j in eachindex(x)
         dx = zeros(length(x))
         dx[j] = 1e-6
         f(z) = first(NE._saem_gaussian_map_value_gradient(layout, z[1:2],
-            z[3:end], [1, 2], design, mean_phi, second_phi))
+            z[3:end], [1, 2], design, mean_phi, second_phi, 1:2))
         @test vcat(gθ, gω)[j] ≈ (f(x + dx) - f(x - dx)) / 2e-6 atol = 1e-6
     end
 end
@@ -428,12 +417,12 @@ end
         second_phi[:, :, k] = mean_phi[:, k] * mean_phi[:, k]'
     end
     θc, Ωc = NE._saem_gaussian_mstep(layout, zeros(3), Matrix(1.0I, 3, 3), 1:3, design,
-        mean_phi, second_phi, floor)
+        mean_phi, second_phi, floor, 1:2)
     @test eigmin(Symmetric(Ωc)) ≈ floor
     ωc = omega_parameters(layout, Ωc)
     σ = Float64[]
     objective(θ, ω) = first(NE._saem_gaussian_map_value_gradient(layout, θ, ω, 1:3,
-        design, mean_phi, second_phi)) + population_logprior(FloorPrior(Ref(0)), θ, σ, ω)
+        design, mean_phi, second_phi, 1:2)) + population_logprior(FloorPrior(Ref(0)), θ, σ, ω)
     # Reference: the same objective with Ω = floor·I + L Lᵀ, L any 3 × 3 matrix.
     function unpack(x)
         L = reshape(x[4:12], 3, 3)

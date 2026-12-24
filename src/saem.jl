@@ -121,9 +121,11 @@ struct StandardSAEMMH <: AbstractSAEMKernel end
 
 MALA with one independent dual-averaging step size per subject. `metric=:prior`
 uses the current Ω as proposal covariance. `metric=:hessian` obtains a fixed
-per-subject covariance from the initial regularized local posterior Hessian,
-falling back to Ω if the model has no Hessian. That fallback stays the starting
-Ω: when a variance component then shrinks, the step size shrinks with its
+per-subject covariance from the initial regularized local posterior Hessian: a
+sparse one, never formed as a dense matrix, where the model declares
+[`eta_hessian_sparsity`](@ref), and otherwise the model's own Hessian blocks
+([`provides_eta_hessian`](@ref)). A model with neither gets the starting Ω, and
+keeps it: when a variance component then shrinks, the step size shrinks with its
 posterior, and the chains can stop moving. Gradients are evaluated in
 subject batches. The source gradient is reused after each accept or reject
 until a population M-step changes the target. Adaptation continues at every
@@ -197,19 +199,49 @@ function _saem_mala_states(k::DualAveragingMALA, n::Int)
     return [_MALADAState(0, 0.0, log(e), log(10 * e), 0) for _ in 1:n]
 end
 
+# The proposal factors of `metric = :hessian`, one per subject: from the complete-data
+# η Hessians at `H`, by the route every η Hessian of the package takes
+# (`_complete_hessians`: sparse from a declared pattern, else the model's own blocks),
+# or the starting Ω where the model has neither.
 function _saem_mala_metrics(k::DualAveragingMALA, model, ids, θ, σ, prior, H)
     k.metric == :prior && return nothing
-    return [_saem_mala_metric(model, i, θ, σ, prior, copy(_column(H, j)), k.curvature_floor)
-        for (j, i) in enumerate(ids)]
+    priors = [_subject_prior(prior, i) for i in ids]
+    _reports_eta_hessians(model) || return _proposal_factor.(priors)
+    hessians = _complete_hessians(model, ids, θ, σ, prior, H)
+    return [_curvature_factor(Hk, p, k.curvature_floor) for (Hk, p) in zip(hessians, priors)]
 end
 
-_saem_mala_metric(model, i, θ, σ, prior::NormalREPrior, η, floor) =
-    cholesky(Symmetric(_saem_hessian_metric(model, i, θ, σ, prior, η;
-        curvature_floor = floor))).L
+# A proposal factor whose covariance is the inverse of the negative Hessian -Hk, with
+# its eigenvalues raised to at least `floor`.
+function _curvature_factor(Hk::AbstractMatrix, prior, floor)
+    E = eigen(Symmetric(-Matrix(Hk)))
+    Σ = E.vectors * Diagonal(inv.(max.(E.values, floor))) * E.vectors'
+    return cholesky(Symmetric(Σ)).L
+end
 
-# A MALA proposal covariance Σ = L Lᵀ, given by its lower factor L: a dense
-# triangular matrix, or a ragged subject's block-diagonal prior factor
-# (`_RaggedSubjectPrior`, applied block by block).
+# The same covariance (-Hk)⁻¹ without forming it: from the sparse Cholesky factor
+# P A Pᵀ = C Cᵀ of A = -Hk, the factor is L = Pᵀ C⁻ᵀ. An eigenvalue below `floor` is
+# raised by adding a multiple of the prior precision, which keeps the sparsity, where
+# the dense method's eigendecomposition would fill it.
+struct _SparseCurvatureFactor{F, C}
+    cholesky::F
+    lower::C
+    permutation::Vector{Int}
+end
+function _curvature_factor(Hk::SparseMatrixCSC, prior, floor)
+    A, M, ν = -Hk, _precision_matrix(prior), 0.0
+    shifted() = iszero(ν) ? A : A + ν * M
+    while !issuccess(cholesky(Symmetric(shifted() - floor * I); check = false))
+        ν = iszero(ν) ? 1.0 : 2ν
+        isfinite(ν) || throw(DomainError(Hk, "MALA's η Hessian cannot be regularized"))
+    end
+    F = cholesky(Symmetric(shifted()))
+    return _SparseCurvatureFactor(F, sparse(F.L), F.p)
+end
+
+# A MALA proposal covariance Σ = L Lᵀ, given by its factor L: a dense triangular
+# matrix, a ragged subject's block-diagonal prior factor (`_RaggedSubjectPrior`,
+# applied block by block), or a sparse curvature's (`_SparseCurvatureFactor`).
 _proposal_factor(prior::NormalREPrior) = prior.cholesky_factor
 _proposal_factor(prior::_RaggedSubjectPrior) = prior
 _metric_times(L::AbstractMatrix, g) = L * (L' * g)
@@ -218,6 +250,9 @@ _factor_solve(L::AbstractMatrix, x) = L \ x
 _metric_times(p::_RaggedSubjectPrior, g) = _covariance_times(p, g)
 _factor_solve(p::_RaggedSubjectPrior, x) = _blockwise(\, p, p.prior.cholesky_factors, x)
 _factor_solve(p::NormalREPrior, x) = p.cholesky_factor \ x
+_metric_times(L::_SparseCurvatureFactor, g) = L.cholesky \ collect(g)
+_factor_times(L::_SparseCurvatureFactor, z) = L.cholesky.UP \ collect(z)
+_factor_solve(L::_SparseCurvatureFactor, x) = L.lower' * x[L.permutation]
 
 _saem_mala_noise(rng, H::AbstractMatrix) = randn(rng, size(H)...)
 
@@ -264,6 +299,7 @@ function _saem_mala_proposal_gradients(model, subjects, θ, σ, prior, proposal,
     try
         _, f1, G1 = _complete_gradients(model, subjects, θ, σ, prior, proposal)
     catch err
+        err isa _InfeasibleEvaluation || rethrow()
         first_error = err
     end
     if first_error !== nothing || f1 === nothing || length(f1) != n ||
@@ -381,10 +417,14 @@ Each chain makes its own
 one-subject model calls, whatever [`evaluation_style`](@ref) the model declares, so
 the model is called concurrently for different subjects. Passing `threads = true`
 states that it can be: [`check_protocol`](@ref)`(...; threads = true)` tries that
-out. With a model that declares Enzyme as its [`ad_backend`](@ref), `saem` and
-[`covariance_step`](@ref) refuse an Enzyme without the repair for reverse gradients
-beside allocating threads, because they can be silently wrong there. On a process
-with one thread the chains run one after another, with a warning.
+out. With [`integrated_families`](@ref) the chains call
+[`laplace_conditionals_and_gradients`](@ref) instead, so the statement then covers
+that method: a model that keeps one mode search or one set of buffers for it needs
+one per concurrent call. With a model that declares Enzyme as its
+[`ad_backend`](@ref), `saem` and [`covariance_step`](@ref) refuse an Enzyme without
+the repair for reverse gradients beside allocating threads, because they can be
+silently wrong there. On a process with one thread the chains run one after
+another, with a warning.
 
 With `threads = false` a [`PerSubjectEvaluation`](@ref) model's chains run one
 after another and a [`BatchedEvaluation`](@ref) model's in lockstep, one batched call
@@ -602,15 +642,17 @@ function _saem_chains(::BatchedEvaluation, chain, model, ids, θ, σ, prior, pos
     requests = Channel{Tuple{Int, Symbol, Any}}(Inf)
     replies = [Channel{Any}(1) for _ in positions]
     results = Vector{Any}(undef, length(positions))
+    tasks = Task[]
     try
         for (j, k) in enumerate(positions)
             target = _SAEMSubjectTarget(_LockstepConditional(j, requests, replies[j]),
                 _subject_prior(prior, ids[k]))
-            @async try
+            task = @async try
                 put!(requests, (j, :returned, chain(k, target)))
             catch err
                 put!(requests, (j, :threw, err))
             end
+            push!(tasks, task)
         end
         unfinished = length(positions)
         waiting = Vector{Any}(nothing, length(positions))
@@ -639,6 +681,8 @@ function _saem_chains(::BatchedEvaluation, chain, model, ids, θ, σ, prior, pos
                 isempty(chains) && continue
                 answers = _saem_batch_conditionals(Val(kind), model,
                     ids[positions[chains]], θ, σ, [last(waiting[j]) for j in chains])
+                length(answers) == length(chains) || throw(DimensionMismatch(
+                    "SAEM $kind batch returned $(length(answers)) answers for $(length(chains)) subjects"))
                 for (j, answer) in zip(chains, answers)
                     put!(replies[j], answer)
                 end
@@ -647,7 +691,11 @@ function _saem_chains(::BatchedEvaluation, chain, model, ids, θ, σ, prior, pos
         end
         return results
     finally
+        # Closing replies releases chains waiting for an evaluation. Join them
+        # before returning or propagating an error, including their cleanup.
         foreach(close, replies)
+        foreach(wait, tasks)
+        close(requests)
     end
 end
 
@@ -750,31 +798,6 @@ function _saem_nuts_round!(states, model, ids, θ, σ, prior, H, active = eachin
         divergences += step.divergent
     end
     return divergences
-end
-
-# MALA's `:hessian` metric: the inverse local curvature. The Hessian is taken only in
-# η_i; an indefinite local negative Hessian is regularized before inversion.
-# Without η Hessians it is the prior covariance of subject i, or its diagonal.
-# A model that declares `eta_hessian_sparsity` gives a sparse Hessian, so the
-# diagonal metric of a subject with thousands of nested effects never forms a
-# dense matrix; the dense metric still does.
-function _saem_hessian_metric(model, i, θ, σ, prior, η;
-        curvature_floor::Real = 1e-4, diagonal::Bool = false)
-    isfinite(curvature_floor) && curvature_floor > 0 || throw(ArgumentError(
-        "curvature_floor must be finite and positive"))
-    if !_reports_eta_hessians(model)
-        diagonal && return _prior_variances(prior, i)
-        return _prior_covariance(prior, i)
-    end
-    H = if _declares_eta_hessian_sparsity(model)
-        only(_complete_hessians(model, [i], θ, σ, prior, _single_eta_batch(nlme_layout(model), η)))
-    else
-        last(complete_data_loglikelihood_gradient_and_hessian(model, i, θ, σ, prior, η))
-    end
-    diagonal && return inv.(max.(-diag(H), curvature_floor))
-    eig = eigen(Symmetric(-Matrix(H)))
-    scale = eig.vectors * Diagonal(inv.(max.(eig.values, curvature_floor))) * eig.vectors'
-    return Matrix(Symmetric(scale))
 end
 
 # Laplace-EM (every family integrated) takes no SA step-size schedule, so its
@@ -909,23 +932,11 @@ function _saem_mu_trait(model, subjects, layout)
     return mr.theta_indices, [mr.design[i] for i in subjects]
 end
 
-function _saem_phi(H, θ, indices, design)
-    μ = view(θ, indices)
-    Φ = copy(H)
-    for k in axes(Φ, 2)
-        Φ[:, k] += design[k] * μ
-    end
-    return Φ
-end
-
-function _saem_eta(Φ, θ, indices, design)
-    μ = view(θ, indices)
-    H = copy(Φ)
-    for k in axes(H, 2)
-        H[:, k] -= design[k] * μ
-    end
-    return H
-end
+# Every subject's φ = Xμ + η from its η, and the reverse, in the layout's storage.
+_saem_phi(H, θ, indices, design) = _from_columns(H,
+    [_column(H, k) + X * view(θ, indices) for (k, X) in enumerate(design)])
+_saem_eta(Φ, θ, indices, design) = _from_columns(Φ,
+    [_column(Φ, k) - X * view(θ, indices) for (k, X) in enumerate(design)])
 
 # Conditional log densities of the chains' current latent effects at population
 # parameters an M-step just set. The update keeps every chain's φ (re-centring)
@@ -982,11 +993,11 @@ end
 # settled. Holding η fixed instead moved every φ by DΔθ, and at gain 1 a slowly
 # mixing kernel then drifted θ by about mean(η) at every M-step (brief
 # `dqtdys`). Returns whether any chain moved.
-function _saem_recenter!(H::AbstractMatrix, θ_old, θ_new, indices, design)
+function _saem_recenter!(H, θ_old, θ_new, indices, design)
     Δ = θ_new[indices] - θ_old[indices]
     all(iszero, Δ) && return false
-    for k in axes(H, 2)
-        H[:, k] .-= design[k] * Δ
+    for (k, X) in enumerate(design)
+        _set_column!(H, k, _column(H, k) - X * Δ)
     end
     return true
 end
@@ -1034,15 +1045,79 @@ function _saem_require_identified(model, indices, identified)
         "them from the prior), remove or recode covariates, or fit more subjects"))
 end
 
+# The running statistics are each subject's mean of φ, in the layout's η storage,
+# and its second moments: the full matrix for the few random effects of an
+# equal-size subject, one matrix per block for a ragged one (`_saem_statistics`).
+# The updates below work on subject k's stored matrices, each with the η entries
+# it covers; the M-step reads the block of one instance.
+_second_moments(second_phi::AbstractArray{<:Real, 3}, k) =
+    ((view(second_phi, :, :, k), axes(second_phi, 1)),)
+_second_moments(second_phi::AbstractVector, k) =
+    zip(second_phi[k], _moment_block_ranges(second_phi[k]))
+_block_moment(second_phi::AbstractArray{<:Real, 3}, k, b, r) = view(second_phi, r, r, k)
+_block_moment(second_phi::AbstractVector, k, b, r) = second_phi[k][b]
+
 function _saem_moments!(mean_phi, second_phi, Φ, γ)
-    mean_phi .*= 1 - γ
-    second_phi .*= 1 - γ
-    for k in axes(Φ, 2)
-        φ = view(Φ, :, k)
-        mean_phi[:, k] .+= γ .* φ
-        second_phi[:, :, k] .+= γ .* (φ * φ')
+    for k in 1:_nchains(Φ)
+        φ, m = _column(Φ, k), _column(mean_phi, k)
+        m .= (1 - γ) .* m .+ γ .* φ
+        for (S, r) in _second_moments(second_phi, k)
+            a = view(φ, r)
+            S .= (1 - γ) .* S .+ γ .* (a .* a')
+        end
     end
     return nothing
+end
+
+# A covariance, or its Cholesky factor, as one matrix per family: the diagonal
+# blocks of an equal-size layout's, or a ragged layout's own families.
+_family_matrices(layout::NLMELayout, M) = [M[r, r] for r in first(_block_ranges(layout))]
+_family_matrices(::RaggedNLMELayout, matrices) = matrices
+function _joined_families(layout::NLMELayout, matrices)
+    M = zeros(neta(layout), neta(layout))
+    for (r, B) in zip(first(_block_ranges(layout)), matrices)
+        M[r, r] = B
+    end
+    return M
+end
+_joined_families(::RaggedNLMELayout, matrices) = matrices
+
+# Per covariance family, the expected outer product of η = φ - Xμ under the
+# running statistics, summed over the family's instances, and their number.
+# `blocks` holds each subject's `_subject_blocks`.
+function _saem_family_moments(layout, blocks, μ, design, mean_phi, second_phi)
+    sizes = _omega_family_sizes(layout)
+    sums, counts = [zeros(k, k) for k in sizes], zeros(Int, length(sizes))
+    for (k, instances) in enumerate(blocks)
+        xμ, φ = design[k] * μ, _column(mean_phi, k)
+        for (b, (family, r)) in enumerate(instances)
+            _add_residual_moment!(sums[family], _block_moment(second_phi, k, b, r), φ, xμ, r)
+            counts[family] += 1
+        end
+    end
+    return sums, counts
+end
+
+# T += E[(φ - a)(φ - a)ᵀ] on the entries `r`, given φ's mean and second moment S.
+# Blocks are small and many, so this and `_precision_product` loop over their
+# entries: a matrix product per block costs more in allocation than in arithmetic.
+function _add_residual_moment!(T, S, mean, a, r)
+    for (j, v) in enumerate(r), (i, u) in enumerate(r)
+        T[i, j] += S[i, j] - mean[u] * a[v] - a[u] * mean[v] + a[u] * a[v]
+    end
+    return nothing
+end
+
+# One subject's block-diagonal prior precision times the matrix or vector `X`.
+function _precision_product(instances, precisions, X)
+    Y = zeros(size(X))
+    for (family, r) in instances
+        P = precisions[family]
+        for c in axes(X, 2), (j, v) in enumerate(r), (i, u) in enumerate(r)
+            Y[u, c] += P[i, j] * X[v, c]
+        end
+    end
+    return Y
 end
 
 # The closed-form Gaussian block alternates the generalized-least-squares
@@ -1055,87 +1130,81 @@ end
 # searches of the other blocks do, and the next M-step continues from it; a MAP
 # M-step only starts its Gaussian block there. Where the designs do not identify
 # every mu-referenced coefficient (`identified`), the update keeps θ along the
-# combinations they leave out (`_saem_gls`).
+# combinations they leave out (`_saem_gls`). Each family pools its instances over
+# the subjects' blocks, whichever layout they come from. Without
+# `require_instances`, an estimated family with no instance among `subjects`
+# keeps its covariance (a MAP step then moves it by the prior).
 function _saem_gaussian_mstep(layout, θ, Ω, indices, design, mean_phi, second_phi, floor,
-        constraints = nothing; identified = _saem_identified(design, indices))
-    m, n = size(mean_phi)
-    μ = copy(θ[indices])
-    Ωnew = copy(Ω)
-    ranges, _ = _block_ranges(layout)
+        subjects, constraints = nothing; require_instances = true,
+        identified = _saem_identified(design, indices))
+    blocks = [_subject_blocks(layout, i) for i in subjects]
+    μ = θ[indices]
+    families = _family_matrices(layout, Ω)
     for _ in 1:100
         if !isempty(indices)
-            P = inv(Symmetric(Ωnew))
-            A = zeros(Float64, length(indices), length(indices))
-            b = zeros(Float64, length(indices))
-            for k in 1:n
-                X = design[k]
-                A += X' * P * X
-                b += X' * P * view(mean_phi, :, k)
+            A = zeros(length(indices), length(indices))
+            b = zeros(length(indices))
+            precisions = [Matrix(inv(Symmetric(matrix))) for matrix in families]
+            for (k, instances) in enumerate(blocks)
+                PX = _precision_product(instances, precisions, design[k])
+                mul!(A, design[k]', PX, true, true)
+                mul!(b, PX', _column(mean_phi, k), true, true)
             end
             μ = _saem_gls(A, b, μ, identified)
         end
-        second_residual = zeros(Float64, m, m)
-        for k in 1:n
-            xμ = design[k] * μ
-            φ = view(mean_phi, :, k)
-            second_residual += view(second_phi, :, :, k) - φ * xμ' - xμ * φ' + xμ * xμ'
-        end
-        second_residual ./= n
-        nextΩ = zeros(Float64, m, m)
-        for (b, r) in enumerate(ranges)
-            fam = _omega_family(constraints, b)
-            if fam === nothing
-                E = eigen(Symmetric(second_residual[r, r]))
-                nextΩ[r, r] = E.vectors * Diagonal(max.(E.values, floor)) * E.vectors'
+        sums, counts = _saem_family_moments(layout, blocks, μ, design, mean_phi, second_phi)
+        !require_instances ||
+            all(f -> counts[f] > 0 || _fully_fixed_family(constraints, f), eachindex(counts)) ||
+            throw(ArgumentError(
+                "SAEM selected subjects contain no instances of at least one estimated covariance family"))
+        updated = [begin
+            fam = _omega_family(constraints, f)
+            if counts[f] == 0 && !_fully_fixed_family(constraints, f)
+                copy(families[f])
+            elseif fam === nothing
+                E = eigen(Symmetric(sums[f] / counts[f]))
+                Matrix(Symmetric(E.vectors * Diagonal(max.(E.values, floor)) * E.vectors'))
             else
-                nextΩ[r, r] = _fixed_family_update(fam, second_residual[r, r], Ωnew[r, r], floor)
+                _fixed_family_update(fam, sums[f] / counts[f], families[f], floor)
             end
-        end
-        converged = maximum(abs, nextΩ - Ωnew) <= 1.0e-8 * max(1.0, maximum(abs, Ωnew))
-        Ωnew = nextΩ
+        end for f in eachindex(sums)]
+        converged = all(f -> maximum(abs, updated[f] - families[f]) <=
+            1e-8 * max(1.0, maximum(abs, families[f])), eachindex(families))
+        families = updated
         converged && break
     end
     θnew = copy(θ)
     θnew[indices] = μ
-    return θnew, Ωnew
+    return θnew, _joined_families(layout, families)
 end
 
 # Expected Gaussian random-effect log density under the running sufficient
 # statistics, with derivatives in mu-referenced θ and log-Cholesky ω.
 function _saem_gaussian_map_value_gradient(layout, θ, ω, indices, design,
-        mean_phi, second_phi)
-    m, n = size(mean_phi)
-    L = Matrix(omega_cholesky(layout, ω))
-    Linv = inv(LowerTriangular(L))
-    P = Matrix(Linv' * Linv)
+        mean_phi, second_phi, subjects)
+    blocks = [_subject_blocks(layout, i) for i in subjects]
+    factors = LowerTriangular.(_family_matrices(layout, omega_cholesky(layout, ω)))
+    precisions = [begin
+        Linv = inv(L)
+        Matrix(Linv' * Linv)
+    end for L in factors]
     μ = view(θ, indices)
-    S = zeros(Float64, m, m)
-    gμ = zeros(Float64, length(indices))
-    for k in 1:n
-        X = design[k]
-        xμ = X * μ
-        φ = view(mean_phi, :, k)
-        S += view(second_phi, :, :, k) - φ * xμ' - xμ * φ' + xμ * xμ'
-        gμ += X' * P * (φ - xμ)
+    sums, counts = _saem_family_moments(layout, blocks, μ, design, mean_phi, second_phi)
+    gμ = zeros(length(indices))
+    for (k, instances) in enumerate(blocks)
+        isempty(indices) && break
+        η = _column(mean_phi, k) - design[k] * μ
+        mul!(gμ, design[k]', _precision_product(instances, precisions, η), true, true)
     end
-    value = -(n * (m * log(2π) + 2sum(log, diag(L))) + sum(P .* S)) / 2
-    GL = (P * S * P - n * P) * L
-    gω = zeros(Float64, length(ω))
-    ranges, omega_ranges = _block_ranges(layout)
-    for (er, or) in zip(ranges, omega_ranges)
-        c = first(or)
-        for j in 1:length(er), l in 1:j
-            row, col = er[j], er[l]
-            gω[c] = j == l ? GL[row, col] * L[row, col] : GL[row, col]
-            c += 1
-        end
+    value = 0.0
+    gω = zeros(length(ω))
+    for (f, range) in enumerate(_omega_family_ranges(layout))
+        v, g = _gaussian_family_value_gradient(factors[f], precisions[f], sums[f], counts[f])
+        value += v
+        gω[range] = g
     end
     return value, gμ, gω
 end
-
-_saem_gaussian_map_value_gradient(layout::NLMELayout, θ, ω, indices, design,
-    mean_phi, second_phi, subjects) = _saem_gaussian_map_value_gradient(
-        layout, θ, ω, indices, design, mean_phi, second_phi)
 
 # The historical mixture optimizes the running conditional-density objective.
 function _saem_record!(::Val{:mixture}, bank, weights, Φ, γ)
@@ -1235,8 +1304,8 @@ _saem_batch_population_objective(x, model, subjects, H, ntheta) =
 
 # The default of the public `conditional_loglikelihood_sum_and_population_gradient`
 # (src/protocol.jl). Estimators call that method, never this one: a model that
-# overrides this internal (BRM did before NLMEEstimation 0.2.11) is reached through
-# the public method's default, and so through a wrapper that forwards it.
+# overrides this internal (BRM's adapter does, up to at least 0.3.155) is reached
+# through the public method's default, and so through a wrapper that forwards it.
 function _saem_population_value_gradient(::BatchedEvaluation, model, subjects, θ, σ, H)
     backend = _checked_backend(model, ad_backend(model), :saem)
     return DI.value_and_gradient(_saem_batch_population_objective, backend, vcat(θ, σ),
@@ -1299,24 +1368,6 @@ function _saem_numeric_mstep(model, subjects, θ, σ, free, indices, design, ban
     x = vcat(θ, σ)
     x[free] = z
     return x[1:length(θ)], x[length(θ)+1:end]
-end
-
-# Whether `Ω = L Lᵀ` is finite with smallest eigenvalue at least `floor`, read
-# from the Cholesky factor `L`: the eigenvalues of the formed product are only
-# resolved to about eps·‖Ω‖, which at a large scale exceeds the floor and passes
-# an exactly singular Ω (a diagonal of L underflowed to zero), whose density then
-# throws. σ_min(L)² is resolved to about (eps·‖L‖)². A diagonal entry of L is one
-# of its eigenvalues and so bounds σ_min(L) exactly, at any scale.
-function _factor_above_floor(L, floor)
-    all(isfinite, L) && all(isfinite, L * L') || return false
-    minimum(abs, diag(L))^2 >= floor || return false
-    return minimum(svdvals(Matrix(L)))^2 >= floor
-end
-
-function _saem_omega_above_floor(layout, ω, floor)
-    L = omega_cholesky(layout, ω)
-    ranges, _ = _block_ranges(layout)
-    return all(r -> _factor_above_floor(L[r, r], floor), ranges)
 end
 
 # The SAEM start on the M-step's floor (`omega_floor`): every estimated part of ω0
@@ -1459,7 +1510,8 @@ const _map_block_decrement = 1.0e-15
 # coordinates are floor-free (an unconstrained family), their ranges in the
 # block's coordinates z and in the floor-free coordinates x, and the family's
 # size. A partially fixed family keeps its free coordinates (`_free_omega`), the
-# same in z and x, and its floor test (`_omega_admissible`); a fully fixed one
+# same in z and x, and its floor test (`_partial_family_admissible`); a fully
+# fixed one
 # has none. Returns the families and the length of x.
 function _map_block_families(layout, constraints, nμ)
     families = Tuple{Bool, UnitRange{Int}, UnitRange{Int}, Int}[]
@@ -1774,13 +1826,12 @@ _saem_full_batch_update(::Val{:score}) = _SAEMScoreStep(1.0, Val(:score))
 # fits ended there, up to 3.5 log-likelihood units below the maximum, and on
 # the growth model prior-metric MALA collapsed in 3 of 20 full-batch and 4 of
 # 20 minibatch fits; with τ = 0.95 none did.
-function _saem_anneal(layout::NLMELayout, ω_previous, ω, τ, constraints)
-    Ω_previous, Ω = omega_matrix(layout, ω_previous), omega_matrix(layout, ω)
-    ranges, _ = _block_ranges(layout)
-    for r in ranges
-        Ω[r, r] = _saem_anneal_floor(Ω[r, r], Ω_previous[r, r], τ)
-    end
-    return _apply_omega_constraints(constraints, omega_parameters(layout, Ω))
+function _saem_anneal(layout, ω_previous, ω, τ, constraints)
+    families(ω) = _family_matrices(layout, omega_matrix(layout, ω))
+    annealed = [_saem_anneal_floor(Ω, Ω_previous, τ)
+        for (Ω, Ω_previous) in zip(families(ω), families(ω_previous))]
+    return _apply_omega_constraints(constraints,
+        omega_parameters(layout, _joined_families(layout, annealed)))
 end
 
 # The covariance closest to Ω (in the eigenbasis of Ω - τ Ω_previous) that is at
@@ -1790,12 +1841,6 @@ function _saem_anneal_floor(Ω, Ω_previous, τ)
     E = eigen(Symmetric(Ω - A))
     return Matrix(Symmetric(A + E.vectors * Diagonal(max.(E.values, 0)) * E.vectors'))
 end
-
-_saem_closed_form_mstep(layout::NLMELayout, θ, Ω, indices, design, mean_phi,
-    second_phi, floor, subjects, constraints; require_instances = true,
-    identified = _saem_identified(design, indices)) =
-    _saem_gaussian_mstep(layout, θ, Ω, indices, design, mean_phi, second_phi,
-        floor, constraints; identified)
 
 # One population update, for either layout. At fixed Φ the conditional density
 # does not depend on the mu-referenced θ, and Ω enters only the expected Gaussian
@@ -1820,7 +1865,7 @@ function _saem_mstep(numeric_update, model, subjects, layout, θ, σ, ω, indice
         identified = _saem_identified(design, indices), anneal::Bool = true,
         map_metric = _SAEMMAPMetric())
     ω_previous = ω
-    θ, Ω = _saem_closed_form_mstep(layout, θ, omega_matrix(layout, ω), indices,
+    θ, Ω = _saem_gaussian_mstep(layout, θ, omega_matrix(layout, ω), indices,
         design, mean_phi, second_phi, options.omega_floor, subjects, constraints;
         require_instances = !map_objective, identified)
     ω = _apply_omega_constraints(constraints, omega_parameters(layout, Ω))
@@ -1848,32 +1893,17 @@ end
 # A non-centred step moves every φ = Dθ + η by D δ. Shift the running
 # statistics and the retained draws with them, so that they describe the same η
 # and the next closed-form step does not pull the mu-referenced θ back.
-function _saem_transport!(mean_phi::AbstractMatrix, second_phi, bank, design, δ)
+function _saem_transport!(mean_phi, second_phi, bank, design, δ)
     all(iszero, δ) && return nothing
-    for k in axes(mean_phi, 2)
-        d = design[k] * δ
-        m = mean_phi[:, k]
-        second_phi[:, :, k] .+= m * d' + d * m' + d * d'
-        mean_phi[:, k] .+= d
-        for Φ in bank
-            Φ[:, k] .+= d
+    for (k, X) in enumerate(design)
+        d, m = X * δ, _column(mean_phi, k)
+        for (S, r) in _second_moments(second_phi, k)
+            mr, dr = view(m, r), view(d, r)
+            S .+= mr .* dr' .+ dr .* mr' .+ dr .* dr'
         end
-    end
-    return nothing
-end
-
-function _saem_transport!(mean_phi::AbstractVector, second_phi, bank, design, δ)
-    all(iszero, δ) && return nothing
-    for k in eachindex(mean_phi)
-        d = design[k] * δ
-        m = mean_phi[k]
-        for (b, r) in enumerate(_moment_block_ranges(second_phi[k]))
-            mr, dr = m[r], d[r]
-            second_phi[k][b] = second_phi[k][b] + mr * dr' + dr * mr' + dr * dr'
-        end
-        mean_phi[k] = m + d
+        m .+= d
         for Φ in bank
-            Φ[k] = Φ[k] + d
+            _set_column!(Φ, k, _column(Φ, k) + d)
         end
     end
     return nothing

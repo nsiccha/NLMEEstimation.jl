@@ -58,6 +58,15 @@ function standard_mh_draws(rng, model, θ, σ, ω;
         random_walk=accepted_rw / (n * (burnin + n_draws))), scale=exp(logscale))
 end
 
+# The inverse complete-data curvature at η, its eigenvalues raised to at least 1e-4,
+# or the inverse of its diagonal.
+function hessian_metric(model, i, θ, σ, prior, η; diagonal)
+    A = -Matrix(only(NE._complete_hessians(model, [i], θ, σ, prior, reshape(η, :, 1))))
+    diagonal && return inv.(max.(diag(A), 1e-4))
+    E = eigen(Symmetric(A))
+    return Matrix(Symmetric(E.vectors * Diagonal(inv.(max.(E.values, 1e-4))) * E.vectors'))
+end
+
 function nuts_draws(rng, model, θ, σ, ω;
         ids=collect(1:nsubjects(model)), n_draws=800, init_metric=:hessian,
         warmup_draws=20, warmup_evaluations=100,
@@ -74,7 +83,7 @@ function nuts_draws(rng, model, θ, σ, ω;
             target = NE._saem_target(model, i, θ, σ, prior)
             warm_dir = joinpath(root, "warm_$(k)")
             Σ = init_metric in (:hessian, :dense) ?
-                NE._saem_hessian_metric(model, i, θ, σ, prior, zeros(m);
+                hessian_metric(model, i, θ, σ, prior, zeros(m);
                     diagonal=init_metric == :hessian) :
                 [sum(abs2(prior.cholesky_factor[j, k]) for k in 1:j)
                     for j in 1:m]

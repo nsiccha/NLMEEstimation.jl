@@ -1,0 +1,33 @@
+name: Test a commit
+
+# The whole suite on one commit before it lands, in parallel groups. Started by a
+# push to a temporary `ci/…` branch; `test.yml` tests the landed branches on every
+# platform.
+on:
+  push:
+    branches: ['ci/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8']
+    # No cache: one saved on a temporary branch is never restored.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.10'
+      - name: Develop package test environment
+        run: julia --startup-file=no --project="${{ runner.temp }}/nlme-test" .github/instantiate.jl
+      - name: Run this group's tests
+        run: julia --startup-file=no --project="${{ runner.temp }}/nlme-test" test/runtests.jl "$GROUP"
+        env:
+          GROUP: ${{ matrix.group }}

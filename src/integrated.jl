@@ -214,15 +214,10 @@ end
 
 # Add the integrated instances' Laplace covariances, weighted by the SA step γ,
 # to the running second moments `_saem_moments!` has just updated.
-function _saem_add_covariances!(second_phi::AbstractArray{<:Real, 3}, plan, covariances, γ)
-    for k in axes(second_phi, 3), (B, r) in zip(covariances[k], plan.ranges[k])
-        second_phi[r, r, k] .+= γ .* B
-    end
-    return second_phi
-end
-function _saem_add_covariances!(second_phi::AbstractVector, plan, covariances, γ)
-    for k in eachindex(second_phi), (B, b) in zip(covariances[k], plan.blocks[k])
-        second_phi[k][b] = second_phi[k][b] + γ * B
+function _saem_add_covariances!(second_phi, plan, covariances, γ)
+    for k in eachindex(covariances), (B, b, r) in
+            zip(covariances[k], plan.blocks[k], plan.ranges[k])
+        _block_moment(second_phi, k, b, r) .+= γ .* B
     end
     return second_phi
 end

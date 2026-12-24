@@ -40,7 +40,6 @@ _prior_eltype(::RaggedNormalREPrior{T}) where {T} = T
 
 # Block diagonal: one family factor per block instance. Dense, for the solver
 # steps that work on a dense Hessian block.
-_prior_factor(prior::RaggedNormalREPrior, i) = _prior_factor(_subject_prior(prior, i))
 function _prior_factor(p::_RaggedSubjectPrior{T}) where {T}
     n = neta(p)
     L = zeros(T, n, n)
@@ -48,20 +47,6 @@ function _prior_factor(p::_RaggedSubjectPrior{T}) where {T}
         L[r, r] = p.prior.cholesky_factors[family]
     end
     return LowerTriangular(L)
-end
-
-_saem_phi(H::AbstractVector{<:AbstractVector}, θ, indices, design) =
-    [H[k] + design[k] * view(θ, indices) for k in eachindex(H)]
-_saem_eta(Φ::AbstractVector{<:AbstractVector}, θ, indices, design) =
-    [Φ[k] - design[k] * view(θ, indices) for k in eachindex(Φ)]
-
-function _saem_recenter!(H::AbstractVector{<:AbstractVector}, θ_old, θ_new, indices, design)
-    Δ = θ_new[indices] - θ_old[indices]
-    all(iszero, Δ) && return false
-    for k in eachindex(H)
-        H[k] -= design[k] * Δ
-    end
-    return true
 end
 
 # The running statistics of a ragged fit: per subject the mean of φ and, for
@@ -80,17 +65,6 @@ end
 function _moment_block_ranges(blocks::AbstractVector{<:AbstractMatrix})
     ends = cumsum(size.(blocks, 1))
     return [(e - size(S, 1) + 1):e for (S, e) in zip(blocks, ends)]
-end
-
-function _saem_moments!(mean_phi::AbstractVector{<:AbstractVector}, second_phi, Φ, γ)
-    for k in eachindex(Φ)
-        mean_phi[k] = (1 - γ) * mean_phi[k] + γ * Φ[k]
-        for (b, r) in enumerate(_moment_block_ranges(second_phi[k]))
-            φ = Φ[k][r]
-            second_phi[k][b] = (1 - γ) * second_phi[k][b] + γ * (φ * φ')
-        end
-    end
-    return nothing
 end
 
 # The coordinate sweep of a ragged layout has one scale per family coordinate,
@@ -124,121 +98,6 @@ function _saem_mh_component_sweep!(rng, model, subjects, θ, σ,
     return accepted, proposed
 end
 
-# The ragged form of `_saem_gaussian_mstep`, which returns its iterate after 100
-# updates and keeps θ along unidentified combinations in the same way. Without
-# `require_instances`, an estimated family with no instances among `subjects`
-# keeps its covariance `Ω[f]` (a MAP step then moves it by the prior).
-function _ragged_gaussian_mstep(layout, θ, Ω, indices, design, mean_phi,
-        second_phi, floor, subjects, constraints = nothing; require_instances = true,
-        identified = _saem_identified(design, indices))
-    μ = copy(θ[indices])
-    Ωnew = deepcopy(Ω)
-    for _ in 1:100
-        if !isempty(indices)
-            A = zeros(length(indices), length(indices))
-            b = zeros(length(indices))
-            precisions = [inv(Symmetric(matrix)) for matrix in Ωnew]
-            for (k, i) in enumerate(subjects)
-                X = design[k]
-                for (family, r) in _ragged_subject_blocks(layout, i)
-                    Xr = view(X, r, :)
-                    P = precisions[family]
-                    A += Xr' * P * Xr
-                    b += Xr' * P * view(mean_phi[k], r)
-                end
-            end
-            μ = _saem_gls(A, b, μ, identified)
-        end
-        sums = [zeros(k, k) for k in layout.family_sizes]
-        counts = zeros(Int, length(layout.family_sizes))
-        for (k, i) in enumerate(subjects)
-            xμ = design[k] * μ
-            φ = mean_phi[k]
-            for (b, (family, r)) in enumerate(_ragged_subject_blocks(layout, i))
-                a = view(xμ, r)
-                p = view(φ, r)
-                sums[family] += second_phi[k][b] - p * a' - a * p' + a * a'
-                counts[family] += 1
-            end
-        end
-        !require_instances ||
-            all(f -> counts[f] > 0 || _fully_fixed_family(constraints, f), eachindex(counts)) ||
-            throw(ArgumentError(
-                "SAEM selected subjects contain no instances of at least one estimated covariance family"))
-        nextΩ = [begin
-            fam = _omega_family(constraints, f)
-            if counts[f] == 0 && !_fully_fixed_family(constraints, f)
-                copy(Ωnew[f])
-            elseif fam === nothing
-                E = eigen(Symmetric(sums[f] / counts[f]))
-                Matrix(Symmetric(E.vectors * Diagonal(max.(E.values, floor)) * E.vectors'))
-            elseif fam.fully_fixed
-                copy(fam.covariance)
-            else
-                _fixed_family_update(fam, sums[f] / counts[f], Ωnew[f], floor)
-            end
-        end for f in eachindex(sums)]
-        converged = all(f -> maximum(abs, nextΩ[f] - Ωnew[f]) <=
-            1e-8 * max(1.0, maximum(abs, Ωnew[f])), eachindex(Ωnew))
-        Ωnew = nextΩ
-        converged && break
-    end
-    θnew = copy(θ)
-    θnew[indices] = μ
-    return θnew, Ωnew
-end
-
-function _saem_gaussian_map_value_gradient(layout::RaggedNLMELayout, θ, ω,
-        indices, design, mean_phi, second_phi, subjects)
-    factors = omega_cholesky(layout, ω)
-    precisions = [begin
-        Linv = inv(L)
-        Matrix(Linv' * Linv)
-    end for L in factors]
-    μ = view(θ, indices)
-    sums = [zeros(k, k) for k in layout.family_sizes]
-    counts = zeros(Int, length(layout.family_sizes))
-    gμ = zeros(Float64, length(indices))
-    for (k, i) in enumerate(subjects)
-        X = design[k]
-        xμ = X * μ
-        φ = mean_phi[k]
-        for (b, (family, r)) in enumerate(_ragged_subject_blocks(layout, i))
-            a = view(xμ, r)
-            p = view(φ, r)
-            Xr = view(X, r, :)
-            P = precisions[family]
-            sums[family] += second_phi[k][b] - p * a' - a * p' + a * a'
-            counts[family] += 1
-            gμ += Xr' * P * (p - a)
-        end
-    end
-    value = 0.0
-    gω = zeros(Float64, length(ω))
-    omega_ranges = _ragged_family_ranges(layout)
-    for f in eachindex(factors)
-        v, g = _gaussian_family_value_gradient(factors[f], precisions[f], sums[f], counts[f])
-        value += v
-        gω[omega_ranges[f]] = g
-    end
-    return value, gμ, gω
-end
-
-_saem_omega_above_floor(layout::RaggedNLMELayout, ω, floor) =
-    all(L -> _factor_above_floor(L, floor), omega_cholesky(layout, ω))
-
-function _saem_anneal(layout::RaggedNLMELayout, ω_previous, ω, τ, constraints)
-    Ω_previous, Ω = omega_matrix(layout, ω_previous), omega_matrix(layout, ω)
-    annealed = [_saem_anneal_floor(Ω[f], Ω_previous[f], τ) for f in eachindex(Ω)]
-    return _apply_omega_constraints(constraints, omega_parameters(layout, annealed))
-end
-
-_saem_closed_form_mstep(layout::RaggedNLMELayout, θ, Ω, indices, design, mean_phi,
-    second_phi, floor, subjects, constraints; require_instances = true,
-    identified = _saem_identified(design, indices)) =
-    _ragged_gaussian_mstep(layout, θ, Ω, indices, design, mean_phi, second_phi,
-        floor, subjects, constraints; require_instances, identified)
-
 # The ragged parts of `_saem`, which runs every kernel on both layouts.
 # The MH coordinate sweep has one scale per family coordinate.
 _saem_ncoordinates(layout::RaggedNLMELayout) = sum(layout.family_sizes)
@@ -267,9 +126,3 @@ function _saem_mala_refresh_prior!(cache::_MALACache, H::AbstractVector{<:Abstra
     end
     return nothing
 end
-
-# Without η Hessians the `:hessian` metric is the starting Ω, whose factor is
-# the subject's block-diagonal prior factor, never formed as a dense matrix.
-_saem_mala_metric(model, i, θ, σ, prior::RaggedNormalREPrior, η, floor) =
-    provides_eta_hessian(model) ? cholesky(Symmetric(_saem_hessian_metric(model, i, θ, σ,
-        prior, η; curvature_floor = floor))).L : _subject_prior(prior, i)

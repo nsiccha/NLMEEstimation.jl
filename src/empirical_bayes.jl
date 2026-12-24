@@ -520,13 +520,10 @@ function _ebe_result(H::AbstractVector{<:AbstractVector}, subjects, hessians, �
         Vector{T}(gradient_norm), nonsmooth, method)
 end
 
-# The lower Cholesky factor L of the prior covariance of subject i's η, Ω_i = LLᵀ;
-# from it the covariance and the standardized gradient ‖Lᵀg‖∞, which is taken block
-# by block for a ragged subject.
+# The lower Cholesky factor L of a subject's prior covariance, Ω_i = LLᵀ, and the
+# standardized gradient ‖Lᵀg‖∞, taken block by block for a ragged subject.
 _prior_eltype(prior::NormalREPrior) = eltype(prior.precision)
-_prior_factor(prior::NormalREPrior, i) = prior.cholesky_factor
 _prior_factor(prior::NormalREPrior) = prior.cholesky_factor
-_prior_covariance(prior, i) = (L = _prior_factor(prior, i); Matrix(L * L'))
 _standardized_norm(prior, i, g) =
     maximum(abs, _factor_transpose_times(_subject_prior(prior, i), g); init = zero(eltype(g)))
 
