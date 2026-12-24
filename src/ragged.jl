@@ -40,7 +40,6 @@ _prior_eltype(::RaggedNormalREPrior{T}) where {T} = T
 
 # Block diagonal: one family factor per block instance. Dense, for the solver
 # steps that work on a dense Hessian block.
-_prior_factor(prior::RaggedNormalREPrior, i) = _prior_factor(_subject_prior(prior, i))
 function _prior_factor(p::_RaggedSubjectPrior{T}) where {T}
     n = neta(p)
     L = zeros(T, n, n)
@@ -267,9 +266,3 @@ function _saem_mala_refresh_prior!(cache::_MALACache, H::AbstractVector{<:Abstra
     end
     return nothing
 end
-
-# Without η Hessians the `:hessian` metric is the starting Ω, whose factor is
-# the subject's block-diagonal prior factor, never formed as a dense matrix.
-_saem_mala_metric(model, i, θ, σ, prior::RaggedNormalREPrior, η, floor) =
-    provides_eta_hessian(model) ? cholesky(Symmetric(_saem_hessian_metric(model, i, θ, σ,
-        prior, η; curvature_floor = floor))).L : _subject_prior(prior, i)

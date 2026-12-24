@@ -512,18 +512,19 @@ end
 end
 
 @testset "SAEM MALA Hessian metric" begin
+    # The proposal covariance is the inverse complete-data curvature, or the
+    # starting Ω for a model with no η Hessian.
+    kernel = DualAveragingMALA(metric = :hessian)
+    covariance(model, θ, σ, prior) = begin
+        L = only(NE._saem_mala_metrics(kernel, model, [1], θ, σ, prior, zeros(1, 1)))
+        L * L'
+    end
     model = LinearSAEM([[1.0, 2.0]])
-    prior = re_prior(model, [log(0.5)])
-    scale = NE._saem_hessian_metric(model, 1, [0.0], [log(0.5)], prior, [0.0])
-    @test size(scale) == (1, 1)
-    @test scale[1, 1] ≈ 1 / (2 / 0.5^2 + 1 / 0.5^2)
-    @test NE._saem_hessian_metric(model, 1, [0.0], [log(0.5)], prior,
-        [0.0]; diagonal=true) ≈ [scale[1, 1]]
+    @test covariance(model, [0.0], [log(0.5)], re_prior(model, [log(0.5)])) ≈
+        fill(1 / (2 / 0.5^2 + 1 / 0.5^2), 1, 1)
     no_hessian = FlatBatchedSAEM(1, Ref(0))
-    @test NE._saem_hessian_metric(no_hessian, 1, Float64[], Float64[],
-        re_prior(no_hessian, [log(0.5)]), [0.0]) ≈ fill(0.25, 1, 1)
-    @test NE._saem_hessian_metric(no_hessian, 1, Float64[], Float64[],
-        re_prior(no_hessian, [log(0.5)]), [0.0]; diagonal=true) ≈ [0.25]
+    @test covariance(no_hessian, Float64[], Float64[], re_prior(no_hessian, [log(0.5)])) ≈
+        fill(0.25, 1, 1)
 end
 
 @testset "SAEM linear Gaussian recovery" begin

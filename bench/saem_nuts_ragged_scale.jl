@@ -1,8 +1,8 @@
 # SAEM with `WarmupHMCNUTS` on ragged subjects with tens of thousands of nested
 # random effects, for a model that provides dense η Hessian blocks and declares its
 # η Hessian pattern (BRM's adapter declares both): what the sparse η-curvature
-# diagonal costs per subject (MALA's `:hessian` metric; before NLMEEstimation 0.2.0
-# also the NUTS warmup metric), how many dense Hessians the NUTS fit forms (none
+# diagonal costs per subject (the NUTS warmup metric before NLMEEstimation 0.2.0; the
+# Hessian that MALA's `:hessian` metric factors), how many dense Hessians the NUTS fit forms (none
 # from 0.2.0: the kernel asks for no Hessian and no pattern), and its time and peak
 # memory.
 #
@@ -55,7 +55,7 @@ end
 function metric_row(model, i, x, prior)
     model.dense_hessians[] = 0
     η = zeros(NE.neta(NE.nlme_layout(model), i))
-    stats = @timed NE._saem_hessian_metric(model, i, x[1:1], x[2:2], prior, η; diagonal = true)
+    stats = @timed inv.(-diag(only(NE._complete_hessians(model, [i], x[1:1], x[2:2], prior, [η]))))
     error = maximum(abs, stats.value .* exact_curvature(model.inner, i, x) .- 1)
     row = @sprintf("%.3f\t%.1f\t%d\t%.1e", stats.time, stats.bytes / 1e6,
         model.dense_hessians[], error)

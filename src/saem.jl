@@ -121,9 +121,11 @@ struct StandardSAEMMH <: AbstractSAEMKernel end
 
 MALA with one independent dual-averaging step size per subject. `metric=:prior`
 uses the current Ω as proposal covariance. `metric=:hessian` obtains a fixed
-per-subject covariance from the initial regularized local posterior Hessian,
-falling back to Ω if the model has no Hessian. That fallback stays the starting
-Ω: when a variance component then shrinks, the step size shrinks with its
+per-subject covariance from the initial regularized local posterior Hessian: a
+sparse one, never formed as a dense matrix, where the model declares
+[`eta_hessian_sparsity`](@ref), and otherwise the model's own Hessian blocks
+([`provides_eta_hessian`](@ref)). A model with neither gets the starting Ω, and
+keeps it: when a variance component then shrinks, the step size shrinks with its
 posterior, and the chains can stop moving. Gradients are evaluated in
 subject batches. The source gradient is reused after each accept or reject
 until a population M-step changes the target. Adaptation continues at every
@@ -197,19 +199,49 @@ function _saem_mala_states(k::DualAveragingMALA, n::Int)
     return [_MALADAState(0, 0.0, log(e), log(10 * e), 0) for _ in 1:n]
 end
 
+# The proposal factors of `metric = :hessian`, one per subject: from the complete-data
+# η Hessians at `H`, by the route every η Hessian of the package takes
+# (`_complete_hessians`: sparse from a declared pattern, else the model's own blocks),
+# or the starting Ω where the model has neither.
 function _saem_mala_metrics(k::DualAveragingMALA, model, ids, θ, σ, prior, H)
     k.metric == :prior && return nothing
-    return [_saem_mala_metric(model, i, θ, σ, prior, copy(_column(H, j)), k.curvature_floor)
-        for (j, i) in enumerate(ids)]
+    priors = [_subject_prior(prior, i) for i in ids]
+    _reports_eta_hessians(model) || return _proposal_factor.(priors)
+    hessians = _complete_hessians(model, ids, θ, σ, prior, H)
+    return [_curvature_factor(Hk, p, k.curvature_floor) for (Hk, p) in zip(hessians, priors)]
 end
 
-_saem_mala_metric(model, i, θ, σ, prior::NormalREPrior, η, floor) =
-    cholesky(Symmetric(_saem_hessian_metric(model, i, θ, σ, prior, η;
-        curvature_floor = floor))).L
+# A proposal factor whose covariance is the inverse of the negative Hessian -Hk, with
+# its eigenvalues raised to at least `floor`.
+function _curvature_factor(Hk::AbstractMatrix, prior, floor)
+    E = eigen(Symmetric(-Matrix(Hk)))
+    Σ = E.vectors * Diagonal(inv.(max.(E.values, floor))) * E.vectors'
+    return cholesky(Symmetric(Σ)).L
+end
 
-# A MALA proposal covariance Σ = L Lᵀ, given by its lower factor L: a dense
-# triangular matrix, or a ragged subject's block-diagonal prior factor
-# (`_RaggedSubjectPrior`, applied block by block).
+# The same covariance (-Hk)⁻¹ without forming it: from the sparse Cholesky factor
+# P A Pᵀ = C Cᵀ of A = -Hk, the factor is L = Pᵀ C⁻ᵀ. An eigenvalue below `floor` is
+# raised by adding a multiple of the prior precision, which keeps the sparsity, where
+# the dense method's eigendecomposition would fill it.
+struct _SparseCurvatureFactor{F, C}
+    cholesky::F
+    lower::C
+    permutation::Vector{Int}
+end
+function _curvature_factor(Hk::SparseMatrixCSC, prior, floor)
+    A, M, ν = -Hk, _precision_matrix(prior), 0.0
+    shifted() = iszero(ν) ? A : A + ν * M
+    while !issuccess(cholesky(Symmetric(shifted() - floor * I); check = false))
+        ν = iszero(ν) ? 1.0 : 2ν
+        isfinite(ν) || throw(DomainError(Hk, "MALA's η Hessian cannot be regularized"))
+    end
+    F = cholesky(Symmetric(shifted()))
+    return _SparseCurvatureFactor(F, sparse(F.L), F.p)
+end
+
+# A MALA proposal covariance Σ = L Lᵀ, given by its factor L: a dense triangular
+# matrix, a ragged subject's block-diagonal prior factor (`_RaggedSubjectPrior`,
+# applied block by block), or a sparse curvature's (`_SparseCurvatureFactor`).
 _proposal_factor(prior::NormalREPrior) = prior.cholesky_factor
 _proposal_factor(prior::_RaggedSubjectPrior) = prior
 _metric_times(L::AbstractMatrix, g) = L * (L' * g)
@@ -218,6 +250,9 @@ _factor_solve(L::AbstractMatrix, x) = L \ x
 _metric_times(p::_RaggedSubjectPrior, g) = _covariance_times(p, g)
 _factor_solve(p::_RaggedSubjectPrior, x) = _blockwise(\, p, p.prior.cholesky_factors, x)
 _factor_solve(p::NormalREPrior, x) = p.cholesky_factor \ x
+_metric_times(L::_SparseCurvatureFactor, g) = L.cholesky \ collect(g)
+_factor_times(L::_SparseCurvatureFactor, z) = L.cholesky.UP \ collect(z)
+_factor_solve(L::_SparseCurvatureFactor, x) = L.lower' * x[L.permutation]
 
 _saem_mala_noise(rng, H::AbstractMatrix) = randn(rng, size(H)...)
 
@@ -754,31 +789,6 @@ function _saem_nuts_round!(states, model, ids, θ, σ, prior, H, active = eachin
         divergences += step.divergent
     end
     return divergences
-end
-
-# MALA's `:hessian` metric: the inverse local curvature. The Hessian is taken only in
-# η_i; an indefinite local negative Hessian is regularized before inversion.
-# Without η Hessians it is the prior covariance of subject i, or its diagonal.
-# A model that declares `eta_hessian_sparsity` gives a sparse Hessian, so the
-# diagonal metric of a subject with thousands of nested effects never forms a
-# dense matrix; the dense metric still does.
-function _saem_hessian_metric(model, i, θ, σ, prior, η;
-        curvature_floor::Real = 1e-4, diagonal::Bool = false)
-    isfinite(curvature_floor) && curvature_floor > 0 || throw(ArgumentError(
-        "curvature_floor must be finite and positive"))
-    if !_reports_eta_hessians(model)
-        diagonal && return _prior_variances(prior, i)
-        return _prior_covariance(prior, i)
-    end
-    H = if _declares_eta_hessian_sparsity(model)
-        only(_complete_hessians(model, [i], θ, σ, prior, _single_eta_batch(nlme_layout(model), η)))
-    else
-        last(complete_data_loglikelihood_gradient_and_hessian(model, i, θ, σ, prior, η))
-    end
-    diagonal && return inv.(max.(-diag(H), curvature_floor))
-    eig = eigen(Symmetric(-Matrix(H)))
-    scale = eig.vectors * Diagonal(inv.(max.(eig.values, curvature_floor))) * eig.vectors'
-    return Matrix(Symmetric(scale))
 end
 
 # Laplace-EM (every family integrated) takes no SA step-size schedule, so its
