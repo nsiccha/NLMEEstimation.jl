@@ -22,7 +22,9 @@ failing or silently behaving differently at run time.
   declared pattern now gives the metric through a sparse Cholesky factor on
   either layout, so a subject with thousands of nested effects needs no dense
   matrix, also where the model provides dense blocks too. Seeded fits of such
-  models with this kernel and metric change.
+  models with this kernel and metric change. The metric now asks a batched model
+  for `conditional_loglikelihood_hessian_blocks`, which `provides_eta_hessian`
+  promises; one that defines only the per-subject Hessian gets an `ArgumentError`.
 - `check_protocol` compares a Gaussian model's η Jacobians with central
   differences of its moments, as its help said. It checked their sizes and
   that they are finite, so a wrong Jacobian passed and FOCE used it.

@@ -29,11 +29,8 @@ function NE.conditional_loglikelihoods_and_gradients(m::CorrelatedGaussianBatch,
 end
 NE.conditional_loglikelihoods(m::CorrelatedGaussianBatch, ids, θ, σ, H) =
     first(NE.conditional_loglikelihoods_and_gradients(m, ids, θ, σ, H))
-function NE.conditional_loglikelihood_gradient_and_hessian(m::CorrelatedGaussianBatch,
-        i, θ, σ, η)
-    d = η - view(m.y, :, i)
-    return -0.5 * dot(d, m.Q[i] * d), -(m.Q[i] * d), -m.Q[i]
-end
+NE.conditional_loglikelihood_hessian_blocks(m::CorrelatedGaussianBatch, ids, θ, σ, H) =
+    [-m.Q[i] for i in ids]
 
 function gaussian_fixture()
     y = [0.4 -0.8 0.7 1.1 -0.5 0.2;

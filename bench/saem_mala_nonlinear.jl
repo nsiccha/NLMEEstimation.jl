@@ -75,8 +75,9 @@ function NE.conditional_loglikelihoods_and_gradients(m::HillBatch, ids, θ, σ, 
     end
     return values, G
 end
-NE.conditional_loglikelihood_gradient_and_hessian(m::HillBatch, i, θ, σ, η) =
-    hill_subject(m, i, η; derivatives=true, hessian=true)
+NE.conditional_loglikelihood_hessian_blocks(m::HillBatch, ids, θ, σ, H) =
+    [last(hill_subject(m, i, view(H, :, j); derivatives=true, hessian=true))
+        for (j, i) in enumerate(ids)]
 
 function nonlinear_model(endpoints; noise=0.12)
     endpoints in (1, 2) || throw(ArgumentError("one or two endpoints"))
