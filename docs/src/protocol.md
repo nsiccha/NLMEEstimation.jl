@@ -66,7 +66,7 @@ end
 println(check_protocol(m, θ, σ, ω))
 ```
 
-The variance is the conditional observation variance, not the residual standard deviation. Jacobian rows follow observation order; columns follow the subject's `η` coordinates. `check_protocol` checks that the moments reproduce the declared likelihood.
+The variance is the conditional observation variance, not the residual standard deviation. Jacobian rows follow observation order; columns follow the subject's `η` coordinates. `check_protocol` checks that the moments reproduce the declared likelihood and that the Jacobians match differences of the moments.
 
 ## Additional contracts
 

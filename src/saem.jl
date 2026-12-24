@@ -381,10 +381,14 @@ Each chain makes its own
 one-subject model calls, whatever [`evaluation_style`](@ref) the model declares, so
 the model is called concurrently for different subjects. Passing `threads = true`
 states that it can be: [`check_protocol`](@ref)`(...; threads = true)` tries that
-out. With a model that declares Enzyme as its [`ad_backend`](@ref), `saem` and
-[`covariance_step`](@ref) refuse an Enzyme without the repair for reverse gradients
-beside allocating threads, because they can be silently wrong there. On a process
-with one thread the chains run one after another, with a warning.
+out. With [`integrated_families`](@ref) the chains call
+[`laplace_conditionals_and_gradients`](@ref) instead, so the statement then covers
+that method: a model that keeps one mode search or one set of buffers for it needs
+one per concurrent call. With a model that declares Enzyme as its
+[`ad_backend`](@ref), `saem` and [`covariance_step`](@ref) refuse an Enzyme without
+the repair for reverse gradients beside allocating threads, because they can be
+silently wrong there. On a process with one thread the chains run one after
+another, with a warning.
 
 With `threads = false` a [`PerSubjectEvaluation`](@ref) model's chains run one
 after another and a [`BatchedEvaluation`](@ref) model's in lockstep, one batched call

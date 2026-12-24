@@ -40,8 +40,10 @@ Checked for the batch `subjects` (distinct, at least one) at random effects `η`
 - a declared [`mu_referencing`](@ref) trait has one design per subject of the right
   size, and the density is invariant under the mu-referencing shift;
 - a declared [`observation_model`](@ref) reproduces the conditional log-density.
-- a declared Gaussian model's batched moments and first-order η Jacobians have
-  the promised per-subject shape and agree with its plain moments;
+- a declared Gaussian model's batched moments equal its per-subject ones, and its
+  first-order η Jacobians have the promised per-subject shape and, times a random
+  direction, equal a central difference of the batched moments along it (within
+  `max(rtol, 1e-5)`);
 - a declared [`fixed_omega`](@ref) is valid for the layout, and `ω` holds its
   fixed values;
 - with [`provides_laplace_gradient`](@ref): [`laplace_marginals_and_gradient`](@ref)
@@ -80,7 +82,9 @@ the sums of the per-subject values and gradients.
 
 With `threads = true`, which needs a Julia process with several threads, all
 `subjects` are evaluated at once on Julia's threads, 20 times over, and every value
-and η gradient must equal its one-at-a-time result. That tries out what
+and η gradient must equal its one-at-a-time result. With `integrated` families the same
+is asked of [`laplace_conditionals_and_gradients`](@ref), one subject per call, which
+SAEM's chains then evaluate in place of the model's own density. That tries out what
 `WarmupHMCNUTS(threads = true)` asks of a model. A pass is evidence, not proof: a race
 shows only if it happens during these calls.
 """
@@ -159,8 +163,16 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
     population_gradient &&
         _check_batch_population_gradient(violation, agrees, model, subjects, θ, σ, H, layout)
     observation_model(model) isa GaussianObservations &&
-        _check_observation_batch(violation, agrees, model, layout, subjects, θ, σ, H)
-    threads && _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H)
+        _check_observation_batch(violation, agrees, model, layout, subjects, θ, σ, H, rtol)
+    if threads
+        _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H, "")
+        families = _checked_integrated(layout, integrated)
+        # With every family integrated no chain runs.
+        isempty(families) || families == _families(layout) || _check_concurrent_evaluation(
+            violation, agrees, _IntegratedModel(model, families, collect(Float64, ω)),
+            subjects, θ, σ, H,
+            " with families $families integrated (laplace_conditionals_and_gradients)")
+    end
     return true
 end
 
@@ -169,8 +181,9 @@ _batch_shape(X::AbstractMatrix) = size(X)
 _batch_shape(X::AbstractVector{<:AbstractVector}) = length.(X)
 _batch_shape(X) = typeof(X)
 
-# All subjects at once, repeatedly, against their one-at-a-time results.
-function _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H)
+# All subjects at once, repeatedly, against their one-at-a-time results. `what`
+# says which of the model's densities is evaluated.
+function _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ, H, what)
     evaluate(k) = conditional_loglikelihood_and_gradient(model, subjects[k], θ, σ,
         _eta_column(H, k))
     serial = map(evaluate, eachindex(subjects))
@@ -180,10 +193,10 @@ function _check_concurrent_evaluation(violation, agrees, model, subjects, θ, σ
         for (k, result) in enumerate(results)
             i = subjects[k]
             result isa Exception && violation("subject $i threw when evaluated concurrently " *
-                "with other subjects: " * sprint(showerror, result))
+                "with other subjects$what: " * sprint(showerror, result))
             agrees(first(result), first(serial[k])) && agrees(last(result), last(serial[k])) ||
-                violation("subject $i: a concurrent evaluation differs from a serial one; " *
-                    "this model cannot take WarmupHMCNUTS(threads = true)")
+                violation("subject $i: a concurrent evaluation$what differs from a serial " *
+                    "one; this model cannot take WarmupHMCNUTS(threads = true)$what")
         end
     end
     return nothing
@@ -410,7 +423,10 @@ function _check_observation_model(violation, agrees, ::GaussianObservations, mod
     return nothing
 end
 
-function _check_observation_batch(violation, agrees, model, layout, subjects, θ, σ, H)
+# The batched moments and Jacobians against the per-subject moments, and the Jacobians
+# along a random direction per subject against a central difference of the batched
+# moments: FOCE linearizes with them, so a wrong one gives a wrong objective silently.
+function _check_observation_batch(violation, agrees, model, layout, subjects, θ, σ, H, rtol)
     ys = observations(model, subjects)
     parts = observation_moments_and_jacobians(model, subjects, θ, σ, H)
     length(ys) == length(subjects) || violation("batched observations returned $(length(ys)) entries for $(length(subjects)) subjects")
@@ -425,6 +441,21 @@ function _check_observation_batch(violation, agrees, model, layout, subjects, θ
         size(Jμ) == size(Jv) == shape || violation(
             "subject $i: observation Jacobians have sizes $(size(Jμ)) and $(size(Jv)); expected $shape")
         all(isfinite, Jμ) && all(isfinite, Jv) || violation("subject $i: observation Jacobians contain non-finite entries")
+    end
+    rng, step, tol = Xoshiro(0), 1.0e-4, max(rtol, 1.0e-5)
+    directions = [randn(rng, _subject_neta(layout, i)) for i in subjects]
+    moments(t) = observation_moments(model, subjects, θ, σ, _from_columns(H,
+        [_column(H, k) .+ (t * step) .* directions[k] for k in eachindex(subjects)]))
+    up, down = moments(1), moments(-1)
+    for (k, i) in enumerate(subjects), (j, what) in enumerate(("mean", "variance"))
+        moment, J = parts[k][j], parts[k][j + 2]
+        product, difference = J * directions[k], (up[k][j] - down[k][j]) / 2step
+        isapprox(product, difference; rtol = tol,
+                atol = tol * maximum(abs, moment; init = 0.0)) || violation(
+            "subject $i: the η Jacobian of the observation $(what)s does not match " *
+            "observation_moments: along a random direction it gives a change that differs " *
+            "from a central difference of the $(what)s by up to " *
+            "$(maximum(abs, product - difference))")
     end
     return nothing
 end
