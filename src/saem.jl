@@ -1082,12 +1082,33 @@ function _saem_family_moments(layout, blocks, μ, design, mean_phi, second_phi)
     for (k, instances) in enumerate(blocks)
         xμ, φ = design[k] * μ, _column(mean_phi, k)
         for (b, (family, r)) in enumerate(instances)
-            a, p = view(xμ, r), view(φ, r)
-            sums[family] .+= _block_moment(second_phi, k, b, r) .- p .* a' .- a .* p' .+ a .* a'
+            _add_residual_moment!(sums[family], _block_moment(second_phi, k, b, r), φ, xμ, r)
             counts[family] += 1
         end
     end
     return sums, counts
+end
+
+# T += E[(φ - a)(φ - a)ᵀ] on the entries `r`, given φ's mean and second moment S.
+# Blocks are small and many, so this and `_precision_product` loop over their
+# entries: a matrix product per block costs more in allocation than in arithmetic.
+function _add_residual_moment!(T, S, mean, a, r)
+    for (j, v) in enumerate(r), (i, u) in enumerate(r)
+        T[i, j] += S[i, j] - mean[u] * a[v] - a[u] * mean[v] + a[u] * a[v]
+    end
+    return nothing
+end
+
+# One subject's block-diagonal prior precision times the matrix or vector `X`.
+function _precision_product(instances, precisions, X)
+    Y = zeros(size(X))
+    for (family, r) in instances
+        P = precisions[family]
+        for c in axes(X, 2), (j, v) in enumerate(r), (i, u) in enumerate(r)
+            Y[u, c] += P[i, j] * X[v, c]
+        end
+    end
+    return Y
 end
 
 # The closed-form Gaussian block alternates the generalized-least-squares
@@ -1114,12 +1135,11 @@ function _saem_gaussian_mstep(layout, θ, Ω, indices, design, mean_phi, second_
         if !isempty(indices)
             A = zeros(length(indices), length(indices))
             b = zeros(length(indices))
-            precisions = [inv(Symmetric(matrix)) for matrix in families]
-            for (k, instances) in enumerate(blocks), (family, r) in instances
-                Xr = view(design[k], r, :)
-                P = precisions[family]
-                A += Xr' * P * Xr
-                b += Xr' * P * view(_column(mean_phi, k), r)
+            precisions = [Matrix(inv(Symmetric(matrix))) for matrix in families]
+            for (k, instances) in enumerate(blocks)
+                PX = _precision_product(instances, precisions, design[k])
+                mul!(A, design[k]', PX, true, true)
+                mul!(b, PX', _column(mean_phi, k), true, true)
             end
             μ = _saem_gls(A, b, μ, identified)
         end
@@ -1165,9 +1185,7 @@ function _saem_gaussian_map_value_gradient(layout, θ, ω, indices, design,
     for (k, instances) in enumerate(blocks)
         isempty(indices) && break
         η = _column(mean_phi, k) - design[k] * μ
-        for (family, r) in instances
-            gμ += view(design[k], r, :)' * precisions[family] * view(η, r)
-        end
+        mul!(gμ, design[k]', _precision_product(instances, precisions, η), true, true)
     end
     value = 0.0
     gω = zeros(length(ω))

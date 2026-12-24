@@ -30,8 +30,10 @@ failing or silently behaving differently at run time.
   `laplace_conditionals_and_gradients` at once for a model that integrates
   families. The chains of `saem` with `WarmupHMCNUTS(threads = true)` call that
   method, and a model that shares one mode search between calls passed the check.
-- SAEM's Gaussian M-step is one function for both layouts. Seeded fits with an
-  `NLMELayout` can change in their last digits.
+- SAEM's Gaussian M-step is one function for both layouts and allocates once per
+  subject instead of once per block. On one CPU it took a half to a quarter of the
+  time for 12 to 200 equal-size subjects, and 0.1 ms instead of 3.2 ms for 100
+  subjects with 8 nested units each. Seeded fits can change in their last digits.
 
 ## 0.2.14
 

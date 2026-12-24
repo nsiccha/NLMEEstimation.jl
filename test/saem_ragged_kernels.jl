@@ -130,9 +130,8 @@ end
 @testset "MALA's Hessian metric from a declared η Hessian pattern; NUTS asks for none" begin
     # A model that declares `eta_hessian_sparsity` gives MALA's `:hessian` metric its
     # inverse curvature through a sparse Cholesky factor, never an n × n matrix for
-    # a subject with n nested effects. Until 0.2.15 such a model without dense
-    # Hessian blocks silently kept the starting Ω. One that declares nothing and has
-    # no Hessian blocks keeps it still.
+    # a subject with n nested effects. One that declares nothing and has
+    # no Hessian blocks keeps the starting Ω.
     inner = occasions_model(seed = 3, units = [150, 300, 600])
     model = occasions_sparse(inner)
     x = [2.0, log(0.25), log(0.6), log(0.4)]
