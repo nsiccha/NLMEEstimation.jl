@@ -169,7 +169,7 @@ end
 
 # One draw's Gaussian-prior score: from the draw's own moments on an equal-size
 # layout (a few random effects), and block by block on a ragged one, where the
-# per-family sums Σ η_b η_bᵀ and Σ X_bᵀ Ω_f⁻¹ η_b are all `_ragged_gaussian_*`
+# per-family sums Σ η_b η_bᵀ and Σ X_bᵀ Ω_f⁻¹ η_b are all the Gaussian gradient
 # would read from the subject's moments, without forming them.
 function _louis_prior_score(layout::NLMELayout, θ, σ, ω, prior, constraints, indices, X, η, i)
     H = _single_eta_batch(layout, η)
@@ -204,29 +204,21 @@ end
 # Sums of the draws' φ moments, in place (then scaled to their means): per subject
 # the vector φ and, per block of a ragged subject (the whole η of an equal-size
 # one), φ_b φ_bᵀ.
-function _louis_add_moments!(mean_phi::AbstractMatrix, second_phi, Φ)
-    mean_phi .+= Φ
-    for k in axes(Φ, 2)
-        φ = view(Φ, :, k)
-        mul!(view(second_phi, :, :, k), φ, φ', 1.0, 1.0)
-    end
-    return nothing
-end
-function _louis_add_moments!(mean_phi::AbstractVector, second_phi, Φ)
-    for k in eachindex(Φ)
-        mean_phi[k] .+= Φ[k]
-        for (b, r) in enumerate(_moment_block_ranges(second_phi[k]))
-            φ = view(Φ[k], r)
-            mul!(second_phi[k][b], φ, φ', 1.0, 1.0)
+function _louis_add_moments!(mean_phi, second_phi, Φ)
+    for k in 1:_nchains(Φ)
+        φ = _column(Φ, k)
+        _column(mean_phi, k) .+= φ
+        for (S, r) in _second_moments(second_phi, k)
+            mul!(S, view(φ, r), view(φ, r)', 1.0, 1.0)
         end
     end
     return nothing
 end
-_louis_scale_moments!(mean_phi::AbstractMatrix, second_phi, c) =
-    (mean_phi .*= c; second_phi .*= c; nothing)
-function _louis_scale_moments!(mean_phi::AbstractVector, second_phi, c)
-    foreach(m -> m .*= c, mean_phi)
-    foreach(blocks -> foreach(S -> S .*= c, blocks), second_phi)
+function _louis_scale_moments!(mean_phi, second_phi, c)
+    for k in 1:_nchains(mean_phi)
+        _column(mean_phi, k) .*= c
+        foreach(((S, _),) -> S .*= c, _second_moments(second_phi, k))
+    end
     return nothing
 end
 

@@ -14,6 +14,25 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.15
+
+- `DualAveragingMALA(metric = :hessian)` uses the local curvature of every model
+  that reports one. A model with a `RaggedNLMELayout` that declared
+  `eta_hessian_sparsity` but no dense Hessian silently got the starting Ω. A
+  declared pattern now gives the metric through a sparse Cholesky factor on
+  either layout, so a subject with thousands of nested effects needs no dense
+  matrix, also where the model provides dense blocks too. Seeded fits of such
+  models with this kernel and metric change.
+- `check_protocol` compares a Gaussian model's η Jacobians with central
+  differences of its moments, as its help said. It checked their sizes and
+  that they are finite, so a wrong Jacobian passed and FOCE used it.
+- `check_protocol(...; threads = true)` also evaluates
+  `laplace_conditionals_and_gradients` at once for a model that integrates
+  families. The chains of `saem` with `WarmupHMCNUTS(threads = true)` call that
+  method, and a model that shares one mode search between calls passed the check.
+- SAEM's Gaussian M-step is one function for both layouts. Seeded fits with an
+  `NLMELayout` can change in their last digits.
+
 ## 0.2.14
 
 - A batched model with a `RaggedNLMELayout` gets a vector of vectors from the

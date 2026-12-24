@@ -3,6 +3,8 @@ using NLMEEstimation
 using Random
 using LinearAlgebra
 import NLMEEstimation as NE
+isdefined(@__MODULE__, :TestCommon) || include("common.jl")
+using .TestCommon: holds_floor
 
 # SAEM starts from ω0 raised to `omega_floor`, as every M-step leaves Ω (snag
 # tgi-nlme-point-u-fbe50c66). A start whose family variance a maximum a posteriori
@@ -36,7 +38,7 @@ end
     @test eigmin(Symmetric(Ω[1:2, 1:2])) ≈ floor rtol = 1e-6
     @test Ω[2, 2] ≈ 0.25
     @test raised[4] == ω[4]                         # family 2 untouched, bit for bit
-    @test NE._omega_admissible(layout, nothing, raised, floor * (1 - 1e-6))
+    @test holds_floor(layout, raised, floor * (1 - 1e-6))
     # On the floor up to rounding reads as on it: raising again changes nothing.
     again, none_again = NE._saem_floored_start(layout, nothing, raised, floor)
     @test again === raised && isempty(none_again)
