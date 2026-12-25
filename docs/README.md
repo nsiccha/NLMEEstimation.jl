@@ -35,7 +35,16 @@ population parameters or writes a fit cache.
 
 `research/docs/README.md` describes the explicit cache-generation command.
 Only small numerical summaries and receipts are committed. AlgebraOfVega renders
-figures during the build; generated assets belong to the ignored build tree.
-The build uses the default VitePress theme, retaining local colour tokens until
-DocsKit supplies the shared configuration. No theme or widget code is copied
-from another package.
+figures during the build; generated assets belong in `docs/build/` or the paths
+in `.gitignore`, never in Git. The build uses the default VitePress theme with
+the colours in `src/.vitepress/theme/style.css`.
+
+Three parts are shared with our other documentation sites:
+
+- The lint and the script that draws figures come from DocsFits, at the commit
+  that `Project.toml` pins. `lint.jl` fetches the lint with Git and needs no
+  installed package.
+- AlgebraOfVega writes the figure scripts into `src/public/aov/`, so the site
+  loads nothing from another server.
+- DocumenterVitepress supplies the template files that `src/.vitepress/` does
+  not have. Add a file there only to change it.

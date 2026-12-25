@@ -1,9 +1,14 @@
 import { defineConfig } from 'vitepress'
 import { mathjaxPlugin } from './mathjax-plugin'
+import vegaHead from './vega-head.mts' // written by docs/make.jl
 import footnote from "markdown-it-footnote";
 import path from 'path'
 
 const mathjax = mathjaxPlugin()
+
+const baseTemp = {
+  base: 'REPLACE_ME_DOCUMENTER_VITEPRESS',// TODO: replace this in makedocs!
+}
 
 const navTemp = {
   nav: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
@@ -20,6 +25,7 @@ export default defineConfig({
   cleanUrls: true,
   outDir: 'REPLACE_ME_DOCUMENTER_VITEPRESS', // This is required for MarkdownVitepress to work correctly...
   head: [
+    ...vegaHead(baseTemp.base),
     ['link', { rel: 'icon', href: 'REPLACE_ME_DOCUMENTER_VITEPRESS_FAVICON' }],
   ],
   
