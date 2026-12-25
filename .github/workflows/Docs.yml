@@ -20,6 +20,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Only `master` puts the site online. The environment lets no other branch deploy,
+    # and it would refuse a whole pull request run that named it.
+    environment: ${{ github.ref == 'refs/heads/master' && 'github-pages' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
@@ -37,3 +40,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: julia --project=docs docs/make.jl
+      # Put the site online from this job. GitHub's own deployment of `gh-pages` is a
+      # second run: it waits for a machine again, and the next write to `gh-pages`
+      # cancels it while it waits.
+      - name: Fetch the published site
+        if: github.ref == 'refs/heads/master'
+        run: git clone --depth 1 --single-branch --branch gh-pages "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/master'
+        with:
+          path: ${{ runner.temp }}/site
+      - uses: actions/deploy-pages@v5
+        if: github.ref == 'refs/heads/master'
