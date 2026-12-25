@@ -21,8 +21,8 @@ and remove the previous `docs/results/pk-*.toml` after generating a replacement.
 The small TOML file contains population estimates, subject modes, observation
 predictions, residuals and convergence diagnostics. It contains no sampler draws,
 serialized model or generated figures. The build refuses a missing or stale
-receipt rather than estimating in CI. Figures are generated from the summary
-with AlgebraOfVega and embedded as same-origin HTML in the build directory.
+receipt rather than estimating in CI. Each build draws the figures from the
+summary with AlgebraOfVega and DocsFits.
 
 The current example fixes the covariance and weight coefficient. Its simulated
 data are a teaching fixture, not a benchmark or evidence for estimator accuracy.
