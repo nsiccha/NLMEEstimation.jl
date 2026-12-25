@@ -50,6 +50,6 @@ function figure(kind)
     else
         error("Unknown figure: $kind")
     end
-    return fit_figure(spec * config(height=260); caption)
+    return fit_figure(spec * config(width="container", height=260); caption)
 end
 end
