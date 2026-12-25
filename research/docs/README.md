@@ -11,6 +11,10 @@ From a checkout with the docs dependencies installed:
 julia --project=docs research/docs/generate.jl
 ```
 
+Use the Julia version of the Docs workflow, currently 1.12. The simulated data
+depend on it: `MersenneTwister(42)` gives different numbers since Julia 1.11, so
+a run on Julia 1.10 fits other subjects and prints other estimates.
+
 The generator refuses CI. An existing content key is a cache hit and causes no
 new fit. A changed package source, project, script or generator gives a new key.
 The digest is computed over paths and file bytes, including separators. The
