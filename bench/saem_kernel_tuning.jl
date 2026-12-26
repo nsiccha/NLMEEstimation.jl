@@ -43,6 +43,7 @@ function print_row(phase, kernel, cfg, result)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
+    BLAS.set_num_threads(1)
     model = theoph_model()
     ω = omega_parameters(nlme_layout(model), Ω_THEOPH)
     # Compile both covariance representations and the MH sampler outside timing.

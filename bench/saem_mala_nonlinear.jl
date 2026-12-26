@@ -79,7 +79,7 @@ NE.conditional_loglikelihood_hessian_blocks(m::HillBatch, ids, θ, σ, H) =
     [last(hill_subject(m, i, view(H, :, j); derivatives=true, hessian=true))
         for (j, i) in enumerate(ids)]
 
-function nonlinear_model(endpoints; noise=0.12)
+function nonlinear_model(endpoints; noise=0.12, subjects=6)
     endpoints in (1, 2) || throw(ArgumentError("one or two endpoints"))
     rng = MersenneTwister(1107)
     doses = collect(exp.(range(log(0.08), log(20.0); length=12)))
@@ -89,10 +89,11 @@ function nonlinear_model(endpoints; noise=0.12)
     correlation = fill(0.2, length(sd), length(sd))
     correlation[diagind(correlation)] .= 1.0
     omega = Matrix(Diagonal(sd) * correlation * Diagonal(sd))
-    y = zeros(length(doses), endpoints, 6)
+    y = zeros(length(doses), endpoints, subjects)
     m = HillBatch(doses, y, base, sd, omega, noise)
-    for i in 1:6
-        η = cholesky(Symmetric(omega)).L * randn(rng, length(sd))
+    L = cholesky(Symmetric(omega)).L
+    for i in axes(y, 3)
+        η = L * randn(rng, length(sd))
         for e in 1:endpoints
             k = 4*e - 3
             b = base[1, e] + η[k]
@@ -127,9 +128,7 @@ function subject_reference(m::HillBatch, i, seed; draws=100_000)
     mode = Optim.minimizer(opt)
     _, gmode, H = posterior(mode; deriv=true)
     maximum(abs, gmode) < 1e-4 || error("reference mode gradient: $gmode")
-    curvature = eigen(Symmetric(-H))
-    Σ = curvature.vectors * Diagonal(1 ./ max.(curvature.values, 1e-3)) * curvature.vectors'
-    L = cholesky(Symmetric(Σ)).L * 1.5
+    L = cholesky(NE._floored_inverse(-H, 1e-3)).L * 1.5
     rng = MersenneTwister(seed)
     xs = Matrix{Float64}(undef, d, draws)
     lw = Vector{Float64}(undef, draws)
@@ -144,13 +143,13 @@ function subject_reference(m::HillBatch, i, seed; draws=100_000)
     return xs*w, inv(sum(abs2, w))
 end
 
-function nonlinear_fixture(endpoints; reference_draws=100_000)
-    m = nonlinear_model(endpoints)
+function nonlinear_fixture(endpoints; reference_draws=100_000, kwargs...)
+    m = nonlinear_model(endpoints; kwargs...)
     prior = re_prior(m, omega_parameters(nlme_layout(m), m.omega))
-    truth = zeros(length(m.sd), 6)
+    truth = zeros(length(m.sd), nsubjects(m))
     checks = Float64[]
     esses = Float64[]
-    for i in 1:6
+    for i in axes(truth, 2)
         a, ea = subject_reference(m, i, 9000+100i; draws=reference_draws)
         b, eb = subject_reference(m, i, 10000+100i; draws=reference_draws)
         truth[:, i] = (a+b)/2
@@ -176,7 +175,7 @@ end
 
 function check_differentials()
     m = nonlinear_model(2)
-    η = 0.1 .* collect(1:8)
+    η = 0.1 .* collect(eachindex(m.sd))
     _, g, H = hill_subject(m, 1, η; derivatives=true, hessian=true)
     f(x) = first(hill_subject(m, 1, x))
     maximum(abs, g - ForwardDiff.gradient(f, η)) < 1e-8 ||
@@ -197,7 +196,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     println("phase\tdimension\tmethod\tconfig\trmse\tmedian_seconds\trmse2_times_seconds\trw_or_mala_acceptance\tprior_independence_acceptance\tmin_final_step\tmax_final_step")
     for endpoints in (1, 2)
         payload, check = nonlinear_fixture(endpoints)
-        d = 4endpoints
+        d = neta(nlme_layout(first(payload)))
         check[1] < 0.005 || error("importance references disagree at dimension $d")
         check[2] > 10_000 || error("importance reference ESS is too low at dimension $d")
         println("reference_dimension=$d max_pair_difference=$(check[1]) min_importance_ess=$(check[2])")

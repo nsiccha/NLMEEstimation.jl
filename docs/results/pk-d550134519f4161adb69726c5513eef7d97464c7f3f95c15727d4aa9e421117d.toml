@@ -22,13 +22,13 @@ pk_diagnostics = """(subject_modes_converged = true, largest_scaled_gradient = 6
 pk_fit = """Converged: true; subjects: 20\nka (1/h), CL (L/h), V (L): [1.194, 4.188, 36.022]\n"""
 
 [receipt]
-created_utc = "2026-12-26T17:37:11.622"
-elapsed_seconds = 87.255344129
+created_utc = "2026-12-26T20:42:15.638"
+elapsed_seconds = 361.935215269
 inputs = ["Project.toml", "docs/Project.toml", "research/docs/pk_fit.jl", "research/docs/pk_diagnostics.jl", "research/docs/generate.jl", "research/docs/cache.jl", "src/NLMEEstimation.jl", "src/ReferenceModels.jl", "src/conformance.jl", "src/covariance.jl", "src/diagnostics.jl", "src/empirical_bayes.jl", "src/fixed_omega.jl", "src/focei.jl", "src/inputs.jl", "src/integrated.jl", "src/kinks.jl", "src/laplace_gradient.jl", "src/layout.jl", "src/louis.jl", "src/marginal.jl", "src/matrixfree_curvature.jl", "src/protocol.jl", "src/ragged.jl", "src/re_prior.jl", "src/saem.jl", "src/sparse_curvature.jl"]
 julia = "1.12.7"
-key = "f3e2010b4506b98b279f9068829f7db1f98c265d4cf1e53d7d762787d198d150"
+key = "d550134519f4161adb69726c5513eef7d97464c7f3f95c15727d4aa9e421117d"
 source_dirty = false
-source_revision = "5c25abaf947f2d3e6a05686c71dc67965df183e8"
+source_revision = "66865bcdc11eb9af65bc4bca84b88867fd3c669b"
 
     [receipt.dependencies]
     ADTypes = "1.25.1"

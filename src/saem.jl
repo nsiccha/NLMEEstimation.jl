@@ -211,13 +211,13 @@ function _saem_mala_metrics(k::DualAveragingMALA, model, ids, θ, σ, prior, H)
     return [_curvature_factor(Hk, p, k.curvature_floor) for (Hk, p) in zip(hessians, priors)]
 end
 
-# A proposal factor whose covariance is the inverse of the negative Hessian -Hk, with
-# its eigenvalues raised to at least `floor`.
-function _curvature_factor(Hk::AbstractMatrix, prior, floor)
-    E = eigen(Symmetric(-Matrix(Hk)))
-    Σ = E.vectors * Diagonal(inv.(max.(E.values, floor))) * E.vectors'
-    return cholesky(Symmetric(Σ)).L
+# Invert a dense symmetric matrix after raising its eigenvalues to at least `floor`.
+function _floored_inverse(A, floor)
+    E = eigen(Symmetric(A))
+    return Symmetric(E.vectors * Diagonal(inv.(max.(E.values, floor))) * E.vectors')
 end
+_curvature_factor(Hk::AbstractMatrix, prior, floor) =
+    cholesky(_floored_inverse(-Matrix(Hk), floor)).L
 
 # The same covariance (-Hk)⁻¹ without forming it: from the sparse Cholesky factor
 # P A Pᵀ = C Cᵀ of A = -Hk, the factor is L = Pᵀ C⁻ᵀ. An eigenvalue below `floor` is
@@ -872,12 +872,20 @@ _saem_prior_draws(rng, prior::NormalREPrior, subjects) =
 _saem_prior_draws(rng, prior::RaggedNormalREPrior, subjects) =
     [_draw_eta(rng, prior, i) for i in subjects]
 
-function _saem_mh_round!(rng, model, subjects, θ, σ, prior, H, ℓ, scale,
-        component_scales)
+# The two joint proposals also form the complete transition in the original
+# fixed-target benchmarks, which predate the coordinate sweep.
+function _saem_mh_joint_steps!(rng, model, subjects, θ, σ, prior, H, ℓ, scale)
     prior_accepted = _saem_mh_step!(rng, "prior", model, subjects, θ, σ, nothing, H, ℓ,
         _saem_prior_draws(rng, prior, subjects))
     rw_accepted = _saem_mh_step!(rng, "random-walk", model, subjects, θ, σ, prior, H, ℓ,
         H + scale * _saem_prior_draws(rng, prior, subjects))
+    return prior_accepted, rw_accepted
+end
+
+function _saem_mh_round!(rng, model, subjects, θ, σ, prior, H, ℓ, scale,
+        component_scales)
+    prior_accepted, rw_accepted = _saem_mh_joint_steps!(rng, model, subjects, θ, σ,
+        prior, H, ℓ, scale)
     component_accepted, component_proposed = _saem_mh_component_sweep!(rng, model,
         subjects, θ, σ, prior, H, ℓ, component_scales)
     return prior_accepted, rw_accepted, component_accepted, component_proposed
@@ -899,18 +907,19 @@ function _saem_mh_component_sweep!(rng, model, subjects, θ, σ, prior, H, ℓ, 
     return accepted, fill(n, m)
 end
 
+_saem_adapt_logscale(logscale, accepted, proposed, target, sweeps) =
+    clamp(logscale + (accepted / proposed - target) / sqrt(sweeps), log(1.0e-3), log(1.0e2))
+
 # The MH random-walk scales adapt during the first `adapt_iterations` sweeps:
 # the joint proposal's toward 0.3 acceptance, each coordinate's toward 0.4.
 # Returns the joint log scale; the coordinate log scales update in place.
 function _saem_adapt_mh_scales!(logscale, component_logscales, rw_accepted, n,
         component_accepted, component_proposed, sweeps)
-    logscale = clamp(logscale + (rw_accepted / n - 0.3) / sqrt(sweeps),
-        log(1.0e-3), log(1.0e2))
+    logscale = _saem_adapt_logscale(logscale, rw_accepted, n, 0.3, sweeps)
     for c in eachindex(component_logscales)
         component_proposed[c] > 0 || continue
-        component_logscales[c] = clamp(component_logscales[c] +
-            (component_accepted[c] / component_proposed[c] - 0.4) / sqrt(sweeps),
-            log(1.0e-3), log(1.0e2))
+        component_logscales[c] = _saem_adapt_logscale(component_logscales[c],
+            component_accepted[c], component_proposed[c], 0.4, sweeps)
     end
     return logscale
 end
