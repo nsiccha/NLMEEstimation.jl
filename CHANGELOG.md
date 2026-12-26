@@ -14,6 +14,14 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.16
+
+- **Breaking:** For models declaring `eta_hessian_sparsity`, `check_protocol`
+  now checks the pattern without requesting dense Hessian blocks by default.
+  To keep checking both on small subjects, pass `check_extra_hessian_blocks = true`.
+  Models without a pattern still get block checks when `provides_eta_hessian`
+  is true. Estimation is unchanged.
+
 ## 0.2.15
 
 - `DualAveragingMALA(metric = :hessian)` uses the local curvature of every model

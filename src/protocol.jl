@@ -197,15 +197,19 @@ With a pattern, the estimators compute the subject's η Hessian as a sparse matr
 from a few batched gradient evaluations, one pair per color of a star coloring
 of the pattern (central differences of
 [`conditional_loglikelihoods_and_gradients`](@ref)), and factor it sparsely. A
-subject of nested random effects, whose units interact only through the effects
-above them, then costs memory and time linear in its number of effects; dense
-Hessian blocks cost their square. [`empirical_bayes`](@ref) uses
+subject's sparse Hessian needs storage proportional to its number of nonzeros.
+Coloring can still take quadratic time when one effect interacts with every
+other effect. [`empirical_bayes`](@ref) uses
 [`NewtonEBE`](@ref) by default for such a model, its result's `hessians` are
 sparse, and [`marginal_loglikelihood`](@ref) and [`covariance_step`](@ref) take
-their curvature from them. The pattern supersedes
-[`conditional_loglikelihood_hessian_blocks`](@ref): a model that declares one is
-not asked for dense blocks. [`check_protocol`](@ref) checks a declared pattern
-against Hessian-vector products along random directions.
+their curvature from them. These estimators skip
+[`conditional_loglikelihood_hessian_blocks`](@ref) when a pattern is declared.
+
+[`check_protocol`](@ref) checks the pattern against Hessian-vector products
+along random directions. By default it also skips the model's dense blocks.
+Pass `check_extra_hessian_blocks = true` on small subjects to check both when
+[`provides_eta_hessian`](@ref) is true. This can be true by default because
+[`hessian_ad_backend`](@ref) inherits [`ad_backend`](@ref).
 
 The diagonal and symmetry are implied: `P .| P' .| I` is used.
 """
