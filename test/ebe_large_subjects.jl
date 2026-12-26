@@ -3,6 +3,7 @@ using LinearAlgebra
 using Random
 using SparseArrays
 using Test
+import ADTypes
 import ForwardDiff
 import NLMEEstimation as NE
 import Optim
@@ -262,6 +263,40 @@ end
     # refused: patterns are declared for every subject or for none
     partial = SparseDeclared(inner, i -> i == 1 ? occasions_pattern(inner, 1) : nothing)
     @test_throws ProtocolViolation check_protocol(partial, x[1:1], x[2:2], x[3:4])
+end
+
+# Deliberately bad hooks identify which checks run without computing a Hessian.
+# The gradient backend advertises blocks through the default hessian_ad_backend.
+struct BlockCheckModel{L,B}
+    layout::L
+    backend::B
+    pattern::Bool
+end
+NE.nsubjects(::BlockCheckModel) = 2
+NE.nlme_layout(m::BlockCheckModel) = m.layout
+NE.ad_backend(m::BlockCheckModel) = m.backend
+NE.conditional_loglikelihood(::BlockCheckModel, i, θ, σ, η) = -sum(abs2, η) / 2
+NE.conditional_loglikelihood_and_gradient(m::BlockCheckModel, i, θ, σ, η) =
+    (conditional_loglikelihood(m, i, θ, σ, η), -η)
+NE.eta_hessian_sparsity(m::BlockCheckModel, i) = m.pattern ? sparse(I, 1, 1) : nothing
+NE.conditional_loglikelihood_hessian_blocks(::BlockCheckModel, subjects, θ, σ, H) = Matrix{Float64}[]
+
+@testset "check_protocol checks extra Hessian blocks only on request" begin
+    for layout in (NLMELayout(0, 0, [2]), RaggedNLMELayout(0, 0, [1], [[1, 1], [1, 1, 1]]))
+        args = (Float64[], Float64[], zeros(nomega(layout)))
+        both = BlockCheckModel(layout, ADTypes.AutoEnzyme(), true)
+        blocks_only = BlockCheckModel(layout, ADTypes.AutoEnzyme(), false)
+        pattern_only = BlockCheckModel(layout, nothing, true)
+        neither = BlockCheckModel(layout, nothing, false)
+        bad_pattern = "eta_hessian_sparsity(model, 1) has size (1, 1)"
+        bad_blocks = "conditional_loglikelihood_hessian_blocks returned 0 blocks"
+        @test provides_eta_hessian(both)
+        @test_throws bad_pattern check_protocol(both, args...)
+        @test_throws bad_blocks check_protocol(both, args...; check_extra_hessian_blocks = true)
+        @test_throws bad_blocks check_protocol(blocks_only, args...)
+        @test_throws bad_pattern check_protocol(pattern_only, args...; check_extra_hessian_blocks = true)
+        @test check_protocol(neither, args...; check_extra_hessian_blocks = true)
+    end
 end
 
 @testset "adaptive Gauss–Hermite counts its points without overflow" begin

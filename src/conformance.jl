@@ -13,6 +13,7 @@ Base.showerror(io::IO, e::ProtocolViolation) =
 """
     check_protocol(model, θ, σ, ω; subjects = 1:nsubjects(model), η = nothing,
                    reference_backend = nothing, reference_hessian_backend = reference_backend,
+                   check_extra_hessian_blocks = false,
                    population_gradient = false, rtol = 1e-8,
                    integrated = integrated_families(model), threads = false) -> true
 
@@ -30,8 +31,8 @@ Checked for the batch `subjects` (distinct, at least one) at random effects `η`
   alongside derivatives equal the plain values;
 - subjects are separable: changing one subject's η leaves every other subject's
   log-density unchanged;
-- when [`provides_eta_hessian`](@ref): the Hessian blocks are square, symmetric and
-  equal the per-subject Hessians;
+- when [`provides_eta_hessian`](@ref) is true and no sparsity pattern is declared,
+  the Hessian blocks are square, symmetric and equal the per-subject Hessians;
 - a declared [`eta_hessian_sparsity`](@ref) pattern exists for every checked subject,
   has its size, and covers every nonzero entry of the η Hessian: the sparse Hessian
   recovered from it, times a random direction, equals the Hessian-vector product
@@ -69,10 +70,19 @@ Checked for the batch `subjects` (distinct, at least one) at random effects `η`
   [`laplace_conditionals_and_population_gradient`](@ref) agrees with the values
   and with a central difference along a random direction of θ, σ and ω.
 
+With a declared pattern, the validator skips
+[`conditional_loglikelihood_hessian_blocks`](@ref) by default. To also check
+advertised blocks on small subjects, pass `check_extra_hessian_blocks = true`.
+Declaring [`ad_backend`](@ref) alone can advertise blocks because
+[`hessian_ad_backend`](@ref) inherits it. A dense block needs storage quadratic
+in the subject's number of effects. The separate dense check for integrated
+families is unaffected.
+
 With `reference_backend` (an AD backend), the model's η gradients are also compared
-against that backend, and its Hessian blocks (when provided) against
+against that backend, and its Hessian blocks (when checked) against
 `reference_hessian_backend` (for Enzyme, a forward-over-reverse
-`DifferentiationInterface.SecondOrder`). With
+`DifferentiationInterface.SecondOrder`). Setting `reference_hessian_backend = nothing`
+skips the reference comparison alone. With
 `population_gradient = true`, the optional θ/σ gradient is checked as well (against
 `reference_backend` when given). Where [`saem_population_gradient_style`](@ref)
 returns [`BatchedEvaluation`](@ref) for some numerical M-step mode,
@@ -90,7 +100,7 @@ shows only if it happens during these calls.
 """
 function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::AbstractVector;
         subjects = nothing, η = nothing, reference_backend = nothing,
-        reference_hessian_backend = reference_backend,
+        reference_hessian_backend = reference_backend, check_extra_hessian_blocks::Bool = false,
         population_gradient::Bool = false, rtol::Real = 1.0e-8,
         integrated = integrated_families(model), threads::Bool = false)
     violation(msg) = throw(ProtocolViolation(typeof(model), msg))
@@ -140,9 +150,12 @@ function check_protocol(model, θ::AbstractVector, σ::AbstractVector, ω::Abstr
     _same_shape(G, H) || violation(
         "batched η gradients have size $(_batch_shape(G)); expected η's, $(_batch_shape(H))")
     _check_separability(violation, agrees, model, subjects, θ, σ, H, ℓb)
-    blocks = provides_eta_hessian(model) ? conditional_loglikelihood_hessian_blocks(model, subjects, θ, σ, H) : nothing
+    has_pattern = _declares_eta_hessian_sparsity(model)
+    blocks = if (!has_pattern || check_extra_hessian_blocks) && provides_eta_hessian(model)
+        conditional_loglikelihood_hessian_blocks(model, subjects, θ, σ, H)
+    end
     _check_block_shapes(violation, agrees, blocks, layout, subjects)
-    _check_eta_hessian_sparsity(violation, model, layout, subjects, θ, σ, H, rtol)
+    has_pattern && _check_eta_hessian_sparsity(violation, model, layout, subjects, θ, σ, H, rtol)
     _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol)
     _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H, rtol)
 
@@ -242,7 +255,6 @@ end
 # makes the sparse Hessian recovered from it differ from the Hessian-vector product
 # along a random direction (unless the direction happens to miss it).
 function _check_eta_hessian_sparsity(violation, model, layout, subjects, θ, σ, H, rtol)
-    _declares_eta_hessian_sparsity(model) || return nothing
     points = [Vector{Float64}(_eta_column(H, k)) for k in eachindex(subjects)]
     colorings = map(enumerate(subjects)) do (k, i)
         pattern = try
