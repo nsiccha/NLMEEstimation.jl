@@ -69,6 +69,7 @@ function metric_row(model, i, x, prior)
 end
 
 function main()
+    BLAS.set_num_threads(1)
     report("The sparse η-curvature diagonal and SAEM's NUTS fit on ragged subjects with many ",
         "nested effects, for a model with dense Hessian blocks and a declared pattern: Julia ",
         "$VERSION, NLMEEstimation ",
@@ -91,7 +92,7 @@ function main()
     declared, undeclared = OccasionsBlocks(inner), OccasionsBlocks(inner; declared = false)
     prior = re_prior(declared, x[3:4])
 
-    report("\nsparse η-curvature diagonal (MALA's :hessian metric) per subject at η = 0, declared ",
+    report("\nsparse η-curvature diagonal per subject at η = 0, declared ",
         "pattern: seconds, MB allocated, dense Hessians formed, max |metric × exact curvature − 1|, ",
         "and the seconds the pattern's star coloring takes on its own")
     for (i, n) in enumerate(UNITS)

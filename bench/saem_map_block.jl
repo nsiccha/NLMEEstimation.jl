@@ -191,6 +191,7 @@ function reference_gap(r)
 end
 
 function main(seeds, output)
+    BLAS.set_num_threads(1)
     N = nullspace(reduce(vcat, NE.mu_referencing(map_probe(false)).design))
     θ0 = zeros(8)
     θ0[1:7] .+= 0.8 .* vec(N)   # the unidentified combination off the prior mode

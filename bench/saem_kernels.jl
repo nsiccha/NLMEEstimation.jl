@@ -6,10 +6,8 @@ using Random
 using LinearAlgebra
 using Statistics
 import NLMEEstimation as NE
-include(joinpath(@__DIR__, "..", "test", "common.jl"))
+isdefined(@__MODULE__, :TestCommon) || include(joinpath(@__DIR__, "..", "test", "common.jl"))
 using .TestCommon
-
-BLAS.set_num_threads(1)
 
 function ess_initial_positive(x)
     n = length(x)
@@ -43,12 +41,11 @@ function standard_mh_draws(rng, model, θ, σ, ω;
     logscale = log(rw_scale)
     accepted_prior = accepted_rw = 0
     for iteration in 1:(burnin + n_draws)
-        ap, ar = NE._saem_mh_round!(rng, model, ids, θ, σ, prior, H, ℓ, exp(logscale))
+        ap, ar = NE._saem_mh_joint_steps!(rng, model, ids, θ, σ, prior, H, ℓ, exp(logscale))
         accepted_prior += ap
         accepted_rw += ar
         if iteration <= adapt_iterations
-            logscale = clamp(logscale + (ar / n - target_acceptance) / sqrt(iteration),
-                log(1e-3), log(1e2))
+            logscale = NE._saem_adapt_logscale(logscale, ar, n, target_acceptance, iteration)
         end
         if iteration > burnin
             draws[:, :, iteration - burnin] = H
@@ -63,8 +60,7 @@ end
 function hessian_metric(model, i, θ, σ, prior, η; diagonal)
     A = -Matrix(only(NE._complete_hessians(model, [i], θ, σ, prior, reshape(η, :, 1))))
     diagonal && return inv.(max.(diag(A), 1e-4))
-    E = eigen(Symmetric(A))
-    return Matrix(Symmetric(E.vectors * Diagonal(inv.(max.(E.values, 1e-4))) * E.vectors'))
+    return Matrix(NE._floored_inverse(A, 1e-4))
 end
 
 function nuts_draws(rng, model, θ, σ, ω;
@@ -110,6 +106,7 @@ function nuts_draws(rng, model, θ, σ, ω;
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
+    BLAS.set_num_threads(1)
     model = theoph_model()
     ω = omega_parameters(nlme_layout(model), Ω_THEOPH)
     ids = collect(1:6)

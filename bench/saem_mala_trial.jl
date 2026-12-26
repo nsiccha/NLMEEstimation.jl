@@ -5,7 +5,7 @@
 # mcmc_burnin=0; its `burnin` is only the stochastic-approximation schedule.
 using NLMEEstimation, Random, LinearAlgebra, Statistics
 import NLMEEstimation as NE
-include(joinpath(@__DIR__, "..", "test", "common.jl"))
+isdefined(@__MODULE__, :TestCommon) || include(joinpath(@__DIR__, "..", "test", "common.jl"))
 using .TestCommon
 
 struct CorrelatedGaussianBatch
@@ -22,8 +22,9 @@ function NE.conditional_loglikelihoods_and_gradients(m::CorrelatedGaussianBatch,
     G = similar(H)
     for (j, i) in enumerate(ids)
         d = view(H, :, j) - view(m.y, :, i)
-        G[:, j] = -(m.Q[i] * d)
-        values[j] = -0.5 * dot(d, m.Q[i] * d)
+        Qd = m.Q[i] * d
+        G[:, j] = -Qd
+        values[j] = -0.5 * dot(d, Qd)
     end
     return values, G
 end
@@ -39,24 +40,28 @@ function gaussian_fixture()
         a = 0.17 * i
         R = [cos(a) -sin(a); sin(a) cos(a)]
         R * Diagonal([0.4 + 0.6i, 1.0 + 5i]) * R'
-    end for i in 1:6]
+    end for i in axes(y, 2)]
     Ω = [1.0 0.65; 0.65 1.0]
     model = CorrelatedGaussianBatch(y, Q)
     prior = re_prior(model, omega_parameters(nlme_layout(model), Ω))
-    truth = hcat([((Q[i] + inv(Ω)) \ (Q[i] * y[:, i])) for i in 1:6]...)
+    P = inv(Ω)
+    truth = reduce(hcat, [(Q[i] + P) \ (Q[i] * y[:, i]) for i in eachindex(Q)])
     return model, prior, truth
 end
 
 function fixed_trial(method, cfg, seed; steps=400, fixture=gaussian_fixture)
     model, prior, truth = fixture()
-    ids = collect(1:6)
+    n = nsubjects(model)
+    size(truth) == (neta(nlme_layout(model)), n) ||
+        throw(DimensionMismatch("expected one reference mean per effect and subject"))
+    ids = collect(1:n)
     rng = MersenneTwister(seed)
     H = zeros(size(truth))
     sumH = zeros(size(truth))
     if method == :MALA
         kernel = DualAveragingMALA(metric=cfg.metric, initial_stepsize=cfg.eps,
             target_acceptance_rate=cfg.target)
-        states = NE._saem_mala_states(kernel, 6)
+        states = NE._saem_mala_states(kernel, n)
         cache = NE._saem_mala_cache(H)
         elapsed = @elapsed begin
             metrics = NE._saem_mala_metrics(kernel, model, ids,
@@ -76,16 +81,16 @@ function fixed_trial(method, cfg, seed; steps=400, fixture=gaussian_fixture)
         elapsed = @elapsed begin
             ℓ = NE.conditional_loglikelihoods(model, ids, Float64[], Float64[], H)
             for _ in 1:steps
-                ai, ar = NE._saem_mh_round!(rng, model, ids, Float64[],
+                ai, ar = NE._saem_mh_joint_steps!(rng, model, ids, Float64[],
                     Float64[], prior, H, ℓ, cfg.scale)
                 independence_accepted += ai
                 accepted += ar
                 sumH .+= H
             end
         end
-        acceptance = accepted / (steps * 6)
-        independence_acceptance = independence_accepted / (steps * 6)
-        final_steps = fill(cfg.scale, 6)
+        acceptance = accepted / (steps * n)
+        independence_acceptance = independence_accepted / (steps * n)
+        final_steps = fill(cfg.scale, n)
     end
     return (mse=mean(abs2, sumH / steps - truth), seconds=elapsed,
         acceptance=acceptance, independence_acceptance=independence_acceptance,
