@@ -189,8 +189,7 @@ end
 function Base.showerror(io::IO, e::EBEConvergenceError)
     r = e.result
     print(io, "EBEConvergenceError: no mode found for subject(s) ", e.subjects, " (", nameof(typeof(r.method)), ").")
-    for i in e.subjects
-        k = findfirst(==(i), r.subjects)
+    for (i, k) in zip(e.subjects, indexin(e.subjects, r.subjects))
         print(io, "\n  subject ", i, ": ", r.iterations[k], " iterations, standardized gradient ",
             r.gradient_norm[k], ", complete-data log-density ", r.complete_data_loglikelihood[k])
         r.hessians === nothing || isposdef(Symmetric(-r.hessians[k])) ||
@@ -361,8 +360,16 @@ function _starting_batch(layout::NLMELayout, η0::AbstractMatrix{<:Real}, subjec
         "η0 has size $(size(η0)); expected ($m, $n) for neta = $m and $n subjects"))
     return η0
 end
-_starting_batch(layout::NLMELayout, η0::AbstractVector{<:AbstractVector}, subjects) =
-    _starting_batch(layout, reduce(hcat, η0; init = zeros(neta(layout), 0)), subjects)
+function _starting_batch(layout::NLMELayout, η0::AbstractVector{<:AbstractVector}, subjects)
+    # Promote from Float64 before combining mixed columns. An initial empty
+    # matrix in reduce(hcat, ...) would copy every growing prefix.
+    T = mapfoldl(eltype, promote_type, η0; init = Float64)
+    H = Matrix{T}(undef, neta(layout), length(η0))
+    for (k, η) in enumerate(η0)
+        _set_column!(H, k, η)
+    end
+    return _starting_batch(layout, H, subjects)
+end
 function _starting_batch(layout::RaggedNLMELayout, η0::AbstractVector{<:AbstractVector}, subjects)
     length(η0) == length(subjects) || throw(DimensionMismatch(
         "η0 has $(length(η0)) vectors for $(length(subjects)) subjects"))
@@ -372,13 +379,11 @@ function _starting_batch(layout::RaggedNLMELayout, η0::AbstractVector{<:Abstrac
     return _eta_state(Float64, η0)
 end
 function _starting_batch(layout, η0::AbstractEBEResult, subjects)
-    positions = map(subjects) do i
-        k = findfirst(==(i), η0.subjects)
-        k === nothing && throw(ArgumentError(
-            "η0: the warm-start $(nameof(typeof(η0))) has no mode for subject $i"))
-        k
-    end
-    return _starting_batch(layout, _columns(η0.modes, positions), subjects)
+    positions = indexin(subjects, η0.subjects)
+    unmatched = findfirst(isnothing, positions)
+    unmatched === nothing || throw(ArgumentError(
+        "η0: the warm-start $(nameof(typeof(η0))) has no mode for subject $(subjects[unmatched])"))
+    return _starting_batch(layout, _columns(η0.modes, something.(positions)), subjects)
 end
 _starting_batch(layout, η0, subjects) = throw(ArgumentError(
     "η0 must be `nothing`, one vector per subject, an earlier result's modes" *
