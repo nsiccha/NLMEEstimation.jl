@@ -70,6 +70,15 @@ Checked for the batch `subjects` (distinct, at least one) at random effects `η`
   [`laplace_conditionals_and_population_gradient`](@ref) agrees with the values
   and with a central difference along a random direction of θ, σ and ω.
 
+A subject whose mode lies on a kink of its complete-data density (section "Modes at
+kinks" of [`empirical_bayes`](@ref)) has no curvature there and so no Laplace
+approximation to compare a model's with. The last two checks leave such subjects out
+of every comparison with the package's Laplace approximation and of the directional
+derivatives, compare the others, and name in a warning the subjects left out. The
+model's own Laplace values there are then unchecked, and so is what uses them: a
+`covariance_step` with `AdaptiveGaussHermite(nodes = 1)`, and SAEM with integrated
+families.
+
 With a declared pattern, the validator skips
 [`conditional_loglikelihood_hessian_blocks`](@ref) by default. To also check
 advertised blocks on small subjects, pass `check_extra_hessian_blocks = true`.
@@ -298,10 +307,14 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
     modes = _laplace_hook_modes(violation, model, ids, θ, σ, ω, H, terms, tol)
     ebe = empirical_bayes(model, θ, σ, ω; subjects = ids,
         η0 = modes === nothing ? H : modes)
-    reference = marginal_loglikelihood(model, θ, σ, ω; subjects = ids, η0 = ebe,
+    smooth = findall(!, ebe.nonsmooth)
+    checked = ids[smooth]
+    _warn_kinked("laplace_marginals_and_gradient", ids[ebe.nonsmooth], length(checked))
+    isempty(checked) && return nothing
+    reference = marginal_loglikelihood(model, θ, σ, ω; subjects = checked, η0 = ebe,
         approximation = AdaptiveGaussHermite(nodes = 1)).subject_loglikelihoods
     mtol = max(rtol, 1.0e-5)
-    for (k, i) in enumerate(ids)
+    for (k, i) in zip(smooth, checked)
         modes === nothing && continue
         m, e = _column(modes, k), _eta_column(ebe.modes, k)
         isapprox(e, m; rtol = mtol, atol = mtol) || violation(
@@ -311,15 +324,16 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
             "$(complete_data_loglikelihood(model, i, θ, σ, ω, m)) to " *
             "$(ebe.complete_data_loglikelihood[k])")
     end
-    for (k, i) in enumerate(ids)
-        isapprox(terms[k], reference[k]; rtol = tol, atol = tol) && continue
+    for (j, k) in enumerate(smooth)
+        i = ids[k]
+        isapprox(terms[k], reference[j]; rtol = tol, atol = tol) && continue
         modes === nothing || violation(
             "subject $i: laplace_marginals_and_gradient value $(terms[k]) differs from the " *
-            "package's Laplace approximation $(reference[k]) at the model's own mode " *
+            "package's Laplace approximation $(reference[j]) at the model's own mode " *
             "(from laplace_conditional_moments, complete-data log-density " *
             "$(ebe.complete_data_loglikelihood[k]))")
         violation("subject $i: laplace_marginals_and_gradient value $(terms[k]) differs " *
-            "from the package's Laplace approximation $(reference[k]) at the mode its search " *
+            "from the package's Laplace approximation $(reference[j]) at the mode its search " *
             "reached from the checked η (complete-data log-density " *
             "$(ebe.complete_data_loglikelihood[k])). Where the complete-data density has " *
             "several local modes, the model's search may have ended at another one: a model " *
@@ -329,14 +343,33 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
     rng = Xoshiro(0)
     dθ, dσ, dω = randn(rng, length(θ)), randn(rng, length(σ)), randn(rng, length(ω))
     h = 1.0e-4
-    summed(s) = sum(first(laplace_marginals_and_gradient(model, ids, θ .+ s * h .* dθ,
-        σ .+ s * h .* dσ, ω .+ s * h .* dω, H)))
+    # The gradient is of the listed subjects' sum: without the kinked ones it is
+    # another call's.
+    start = _columns(H, smooth)
+    if length(checked) < length(ids)
+        _, gθ, gσ, gω = laplace_marginals_and_gradient(model, checked, θ, σ, ω, start)
+    end
+    summed(s) = sum(first(laplace_marginals_and_gradient(model, checked, θ .+ s * h .* dθ,
+        σ .+ s * h .* dσ, ω .+ s * h .* dω, start)))
     difference = (summed(1) - summed(-1)) / 2h
     directional = dot(gθ, dθ) + dot(gσ, dσ) + dot(gω, dω)
     tol = max(rtol, 1.0e-5)
     isapprox(directional, difference; rtol = tol, atol = tol) || violation(
         "laplace_marginals_and_gradient's gradient along a random direction is " *
         "$directional, but a central difference of its values gives $difference")
+    return nothing
+end
+
+# A mode on a kink has no curvature, so no Laplace approximation to compare the
+# model's `method` with: say which subjects the check leaves out.
+function _warn_kinked(method, kinked, nchecked)
+    isempty(kinked) && return nothing
+    @warn "check_protocol: the mode of subject(s) $kinked lies on a kink of the complete-data " *
+        "log-density, where it has no curvature and so no Laplace approximation. $method " *
+        (nchecked == 0 ? "was not compared with the package's Laplace approximation for any subject" :
+            "was compared with the package's Laplace approximation for the other $nchecked " *
+            "subject(s) only") * ". Results that use the model's Laplace approximation of the " *
+        "subject(s) named here are unchecked."
     return nothing
 end
 
