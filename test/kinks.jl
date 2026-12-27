@@ -1,6 +1,7 @@
 using NLMEEstimation
 import NLMEEstimation as NE
 using LinearAlgebra
+import ForwardDiff
 using Random
 using Test
 import Optim
@@ -143,6 +144,78 @@ function NE.conditional_loglikelihood_gradient_and_hessian(m::RaggedRidge, i, θ
 end
 NE.provides_eta_hessian(::RaggedRidge) = true
 
+# A model with its own Laplace approximation and a kink: with η = (s, u),
+# ℓ_i(η) = min(θu + s, b_i - u) - s²/2. Where b_i is large the mode lies on the first
+# piece, which with the prior is quadratic, so its Laplace approximation is exact and
+# closed; where b_i is small the mode lies on the kink. The model's search is a smooth
+# one that knows the first piece alone: at a kinked subject its mode is not a mode, and
+# there `total` doubles the values it differentiates, so its gradient is not that of its
+# values either. For negative controls `shift` distorts the values and `scale` the
+# gradients of every subject, `inflate` the covariances. `integrated` names the
+# families: 1 is s, 2 is u, with variances exp(2ω₁) and exp(2ω₂).
+struct KinkedLaplace{L}
+    layout::L
+    b::Vector{Float64}
+    hook::Bool
+    integrated::Vector{Int}
+    shift::Float64
+    scale::Float64
+    inflate::Float64
+end
+KinkedLaplace(layout, b; hook = false, integrated = Int[], shift = 0.0, scale = 1.0,
+    inflate = 1.0) = KinkedLaplace(layout, b, hook, integrated, shift, scale, inflate)
+NE.nsubjects(m::KinkedLaplace) = length(m.b)
+NE.nlme_layout(m::KinkedLaplace) = m.layout
+NE.provides_eta_hessian(::KinkedLaplace) = true
+NE.provides_laplace_gradient(m::KinkedLaplace) = m.hook
+NE.integrated_families(m::KinkedLaplace) = m.integrated
+on_first(m::KinkedLaplace, i, θ, η) = θ[1] * η[2] + η[1] <= m.b[i] - η[2]
+NE.conditional_loglikelihood(m::KinkedLaplace, i, θ, σ, η) =
+    min(θ[1] * η[2] + η[1], m.b[i] - η[2]) - η[1]^2 / 2
+NE.conditional_loglikelihood_and_gradient(m::KinkedLaplace, i, θ, σ, η) =
+    (NE.conditional_loglikelihood(m, i, θ, σ, η),
+        on_first(m, i, θ, η) ? [1 - η[1], θ[1]] : [-η[1], -1.0])
+NE.conditional_loglikelihood_gradient_and_hessian(m::KinkedLaplace, i, θ, σ, η) =
+    (NE.conditional_loglikelihood_and_gradient(m, i, θ, σ, η)..., [-1.0 0.0; 0.0 0.0])
+
+# The first piece's Laplace approximation given the entries of η outside F: its value,
+# the full η at its mode and the integrated effects' variances.
+function first_piece(F, θ, ω, η)
+    Ωs, Ωu = exp(2ω[1]), exp(2ω[2])
+    value, s, variances = if 1 in F
+        P = 1 + 1 / Ωs
+        1 / (2P) - (log(Ωs) + log(P)) / 2, 1 / P, [1 / P]
+    else
+        η[1] - η[1]^2 / 2, η[1], typeof(1 / Ωs)[]
+    end
+    return value + θ[1]^2 * Ωu / 2, [s, θ[1] * Ωu], [variances; Ωu]
+end
+kinked_at(m::KinkedLaplace, F, i, θ, ω, η) = !on_first(m, i, θ, first_piece(F, θ, ω, η)[2])
+
+NE.laplace_conditionals(m::KinkedLaplace, F, subjects, θ, σ, ω, H) =
+    [first_piece(F, θ, ω, NE._eta_column(H, k))[1] + m.shift for k in eachindex(subjects)]
+function NE.laplace_conditionals_and_gradients(m::KinkedLaplace, F, subjects, θ, σ, ω, H)
+    G = [begin
+        η = NE._eta_column(H, k)
+        weight = kinked_at(m, F, i, θ, ω, η) ? 2 : 1
+        [1 in F ? 0.0 : weight * m.scale * (1 - η[1]), 0.0]
+    end for (k, i) in enumerate(subjects)]
+    return NE.laplace_conditionals(m, F, subjects, θ, σ, ω, H), NE._eta_batch(m.layout, G)
+end
+function NE.laplace_conditional_moments(m::KinkedLaplace, F, subjects, θ, σ, ω, H)
+    pieces = [first_piece(F, θ, ω, NE._eta_column(H, k)) for k in eachindex(subjects)]
+    return [p[1] + m.shift for p in pieces], NE._eta_batch(m.layout, [p[2] for p in pieces]),
+        [[fill(m.inflate * v, 1, 1) for v in p[3]] for p in pieces]
+end
+function NE.laplace_conditionals_and_population_gradient(m::KinkedLaplace, F, subjects, θ, σ, ω, H)
+    weights = [kinked_at(m, F, i, θ, ω, NE._eta_column(H, k)) ? 2 : 1
+        for (k, i) in enumerate(subjects)]
+    total(x) = sum(weights[k] * first_piece(F, x[1:1], x[2:3], NE._eta_column(H, k))[1]
+        for k in eachindex(subjects))
+    g = m.scale .* ForwardDiff.gradient(total, vcat(θ, ω))
+    return NE.laplace_conditionals(m, F, subjects, θ, σ, ω, H), g[1:1], Float64[], g[2:3]
+end
+
 const METHODS = (NewtonEBE(), QuasiNewtonEBE())
 
 @testset "modes at kinks" begin
@@ -260,6 +333,36 @@ const METHODS = (NewtonEBE(), QuasiNewtonEBE())
         @test_throws NonsmoothModeError focei_evaluate(kinked, Float64[], Float64[], [0.0]; η0 = [0.3 -0.4])
         @test_throws NonsmoothModeError residual_diagnostics(kinked, Float64[], Float64[], [0.0];
             η0 = [0.3 -0.4], replicates = 0)
+    end
+
+    @testset "check_protocol leaves kinked subjects out of the Laplace comparison" begin
+        θ, σ, ω = [0.8], Float64[], [log(0.9), log(1.1)]
+        b = [50.0, 0.5, 60.0, 0.4]   # subjects 2 and 4 have their mode on the kink
+        for layout in (NLMELayout(1, 0, [1, 1]), RaggedNLMELayout(ntheta = 1, nsigma = 0,
+                family_sizes = [1, 1], subject_families = [[1, 2] for _ in b]))
+            r = empirical_bayes(KinkedLaplace(layout, b), θ, σ, ω)
+            @test r.subjects[r.nonsmooth] == [2, 4]
+            # The hook of a covariance step; SAEM with u integrated, given s; with both.
+            for kw in ((; hook = true), (; integrated = [2]), (; integrated = [1, 2]))
+                model(; more...) = KinkedLaplace(layout, b; kw..., more...)
+                check(m; kwargs...) = check_protocol(m, θ, σ, ω; kwargs...)
+                # Named, and the others are compared: one warning, no error.
+                @test (@test_logs (:warn, r"subject\(s\) \[2, 4\].*the other 2 subject\(s\) only") check(model()))
+                # In a batch that is not 1:n the names are still the model's subjects.
+                @test (@test_logs (:warn, r"subject\(s\) \[4\].*the other 1 subject\(s\) only") check(
+                    model(); subjects = [4, 3]))
+                @test (@test_logs (:warn, r"subject\(s\) \[2, 4\].*not compared.*for any subject") check(
+                    model(); subjects = [2, 4]))
+                # Without a kinked subject nothing is left out and nothing is said.
+                @test (@test_logs check(model(); subjects = [1, 3]))
+                # The smooth subjects' values, gradients and moments are still checked.
+                wrong = haskey(kw, :hook) ? ((; shift = 1e-3), (; scale = 1.01)) :
+                    ((; shift = 1e-3), (; scale = 1.01), (; inflate = 1.01))
+                for distortion in wrong
+                    @test_logs (:warn,) @test_throws ProtocolViolation check(model(; distortion...))
+                end
+            end
+        end
     end
 
     @testset "the hull weights" begin

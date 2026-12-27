@@ -14,6 +14,18 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.17
+
+- `check_protocol` no longer stops with a `NonsmoothModeError` when a subject's mode
+  lies on a kink of its complete-data density and the model supplies its own Laplace
+  approximation (`provides_laplace_gradient` or `integrated_families`). Such a mode
+  has no curvature and so no Laplace approximation to compare with. Those subjects
+  are left out of that comparison and named in a warning; the others are compared as
+  before. The error depended on the data and the checked point, and it kept fits from
+  starting that need no curvature, such as `saem` with `StandardSAEMMH`. The model's
+  own Laplace values at the subjects named are unchecked: do not rely on standard
+  errors or integrated families that use them. Estimation is unchanged.
+
 ## 0.2.16
 
 - **Breaking:** For models declaring `eta_hessian_sparsity`, `check_protocol`
