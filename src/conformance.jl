@@ -49,9 +49,10 @@ Checked for the batch `subjects` (distinct, at least one) at random effects `η`
   fixed values;
 - with [`provides_laplace_gradient`](@ref): [`laplace_marginals_and_gradient`](@ref)
   returns one value per subject and gradients of the lengths of θ, σ and ω, its
-  values equal `marginal_loglikelihood` with `AdaptiveGaussHermite(nodes = 1)`
-  (within `max(rtol, 1e-6)`), and its gradient along a random direction equals a
-  central difference of its values (within `max(rtol, 1e-5)`). A subject's
+  values are finite and equal `marginal_loglikelihood` with
+  `AdaptiveGaussHermite(nodes = 1)` (within `max(rtol, 1e-6)`), and its gradient
+  along a random direction equals a central difference of its values (within
+  `max(rtol, 1e-5)`). A subject's
   complete-data density can have several local modes, each with its own Laplace
   value, so the reference is taken at the model's own modes where the model
   implements [`laplace_conditional_moments`](@ref) for every family integrated:
@@ -311,6 +312,13 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
     checked = ids[smooth]
     _warn_kinked("laplace_marginals_and_gradient", ids[ebe.nonsmooth], length(checked))
     isempty(checked) && return nothing
+    # Before any mode is compared: where the model's own search failed there is none.
+    failed = filter(k -> !_is_finite_real(terms[k]), smooth)
+    isempty(failed) || violation(
+        "laplace_marginals_and_gradient returned no finite value for subject(s) " *
+        "$(ids[failed]), but $(terms[failed]): the model's own Laplace approximation failed " *
+        "there. The package's search from the checked η found a smooth mode of each, with " *
+        "complete-data log-density $(ebe.complete_data_loglikelihood[failed])")
     reference = marginal_loglikelihood(model, θ, σ, ω; subjects = checked, η0 = ebe,
         approximation = AdaptiveGaussHermite(nodes = 1)).subject_loglikelihoods
     mtol = max(rtol, 1.0e-5)
@@ -373,9 +381,13 @@ function _warn_kinked(method, kinked, nchecked)
     return nothing
 end
 
+_is_finite_real(x) = x isa Real && isfinite(x)
+
 # The modes behind a model's own Laplace marginals, where it reports them:
 # `laplace_conditional_moments` with every family integrated, whose values are
-# the same marginals. `nothing` for a model that does not implement it.
+# the same marginals. `nothing` for a model that does not implement it. A subject
+# without a finite marginal has no mode either, whatever the hook returns there:
+# its column is that of `H`.
 function _laplace_hook_modes(violation, model, ids, θ, σ, ω, H, terms, tol)
     args = (model, _families(nlme_layout(model)), ids, θ, σ, ω, H)
     which(laplace_conditional_moments, Tuple{map(typeof, args)...}) ===
@@ -388,12 +400,15 @@ function _laplace_hook_modes(violation, model, ids, θ, σ, ω, H, terms, tol)
         length(_column(modes, k)) == length(_column(H, k)) || violation(
             "subject $i: laplace_conditional_moments returned a mode of length " *
             "$(length(_column(modes, k))); expected $(length(_column(H, k)))")
-        isapprox(values[k], terms[k]; rtol = tol, atol = tol) || violation(
+        isequal(values[k], terms[k]) ||
+            isapprox(values[k], terms[k]; rtol = tol, atol = tol) || violation(
             "subject $i: laplace_conditional_moments with every family integrated gives " *
             "$(values[k]), laplace_marginals_and_gradient gives $(terms[k]); with every " *
             "family integrated both are the subject's Laplace marginal")
     end
-    return modes
+    all(_is_finite_real, terms) && return modes
+    return _from_columns(H, [_column(_is_finite_real(terms[k]) ? modes : H, k)
+        for k in eachindex(ids)])
 end
 
 _check_block_shapes(violation, agrees, ::Nothing, layout, subjects) = nothing
