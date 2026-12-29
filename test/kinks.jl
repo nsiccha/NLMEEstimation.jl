@@ -152,7 +152,9 @@ NE.provides_eta_hessian(::RaggedRidge) = true
 # there `total` doubles the values it differentiates, so its gradient is not that of its
 # values either. For negative controls `shift` distorts the values and `scale` the
 # gradients of every subject, `inflate` the covariances. `integrated` names the
-# families: 1 is s, 2 is u, with variances exp(2ω₁) and exp(2ω₂).
+# families: 1 is s, 2 is u, with variances exp(2ω₁) and exp(2ω₂). `failed` maps a
+# subject whose own search fails to the value it is left with: its mode is then the
+# start, or NaN with a NaN value, and a sum with that subject has no gradient.
 struct KinkedLaplace{L}
     layout::L
     b::Vector{Float64}
@@ -161,9 +163,11 @@ struct KinkedLaplace{L}
     shift::Float64
     scale::Float64
     inflate::Float64
+    failed::Dict{Int, Float64}
 end
 KinkedLaplace(layout, b; hook = false, integrated = Int[], shift = 0.0, scale = 1.0,
-    inflate = 1.0) = KinkedLaplace(layout, b, hook, integrated, shift, scale, inflate)
+    inflate = 1.0, failed = Dict{Int, Float64}()) =
+    KinkedLaplace(layout, b, hook, integrated, shift, scale, inflate, failed)
 NE.nsubjects(m::KinkedLaplace) = length(m.b)
 NE.nlme_layout(m::KinkedLaplace) = m.layout
 NE.provides_eta_hessian(::KinkedLaplace) = true
@@ -193,7 +197,8 @@ end
 kinked_at(m::KinkedLaplace, F, i, θ, ω, η) = !on_first(m, i, θ, first_piece(F, θ, ω, η)[2])
 
 NE.laplace_conditionals(m::KinkedLaplace, F, subjects, θ, σ, ω, H) =
-    [first_piece(F, θ, ω, NE._eta_column(H, k))[1] + m.shift for k in eachindex(subjects)]
+    [get(m.failed, i, first_piece(F, θ, ω, NE._eta_column(H, k))[1] + m.shift)
+        for (k, i) in enumerate(subjects)]
 function NE.laplace_conditionals_and_gradients(m::KinkedLaplace, F, subjects, θ, σ, ω, H)
     G = [begin
         η = NE._eta_column(H, k)
@@ -204,7 +209,9 @@ function NE.laplace_conditionals_and_gradients(m::KinkedLaplace, F, subjects, θ
 end
 function NE.laplace_conditional_moments(m::KinkedLaplace, F, subjects, θ, σ, ω, H)
     pieces = [first_piece(F, θ, ω, NE._eta_column(H, k)) for k in eachindex(subjects)]
-    return [p[1] + m.shift for p in pieces], NE._eta_batch(m.layout, [p[2] for p in pieces]),
+    modes = [haskey(m.failed, i) ? NE._eta_column(H, k) .+ (isnan(m.failed[i]) ? NaN : 0.0) :
+        pieces[k][2] for (k, i) in enumerate(subjects)]
+    return NE.laplace_conditionals(m, F, subjects, θ, σ, ω, H), NE._eta_batch(m.layout, modes),
         [[fill(m.inflate * v, 1, 1) for v in p[3]] for p in pieces]
 end
 function NE.laplace_conditionals_and_population_gradient(m::KinkedLaplace, F, subjects, θ, σ, ω, H)
@@ -213,6 +220,7 @@ function NE.laplace_conditionals_and_population_gradient(m::KinkedLaplace, F, su
     total(x) = sum(weights[k] * first_piece(F, x[1:1], x[2:3], NE._eta_column(H, k))[1]
         for k in eachindex(subjects))
     g = m.scale .* ForwardDiff.gradient(total, vcat(θ, ω))
+    any(i -> haskey(m.failed, i), subjects) && fill!(g, NaN)
     return NE.laplace_conditionals(m, F, subjects, θ, σ, ω, H), g[1:1], Float64[], g[2:3]
 end
 
@@ -362,6 +370,35 @@ const METHODS = (NewtonEBE(), QuasiNewtonEBE())
                     @test_logs (:warn,) @test_throws ProtocolViolation check(model(; distortion...))
                 end
             end
+        end
+    end
+
+    @testset "check_protocol names the subjects a model's own Laplace search failed at" begin
+        # Snag in-nlmeestimatio-cda173e0: both hooks left -Inf and the start they were
+        # given, and the check called that start "not a mode".
+        θ, σ, ω = [0.8], Float64[], [log(0.9), log(1.1)]
+        b = [50.0, 0.5, 60.0, 0.4]   # subjects 2 and 4 have their mode on the kink
+        for layout in (NLMELayout(1, 0, [1, 1]), RaggedNLMELayout(ntheta = 1, nsigma = 0,
+                family_sizes = [1, 1], subject_families = [[1, 2] for _ in b])), value in (-Inf, NaN)
+            check(failed; kwargs...) = check_protocol(KinkedLaplace(layout, b; hook = true,
+                failed = Dict(i => value for i in failed)), θ, σ, ω; kwargs...)
+            message(failed; kwargs...) = try
+                check(failed; kwargs...)
+                ""
+            catch e
+                e isa ProtocolViolation || rethrow()
+                e.message
+            end
+            # Every smooth subject without a value is named, by the model's own index.
+            for (failed, subjects, named) in (([1], 1:4, [1]), (1:4, 1:4, [1, 3]), ([3], [4, 3], [3]))
+                text = @test_logs (:warn, r"lies on a kink") message(failed; subjects)
+                @test occursin("no finite value for subject(s) $named, but $(fill(value, length(named)))", text)
+                @test !occursin("is not a mode", text)
+            end
+            # A failed subject on a kink is left out with the others there.
+            @test (@test_logs (:warn, r"subject\(s\) \[2, 4\].*the other 2 subject\(s\) only") check([2]))
+            @test (@test_logs (:warn, r"subject\(s\) \[2, 4\].*not compared.*for any subject") check(
+                [2, 4]; subjects = [2, 4]))
         end
     end
 

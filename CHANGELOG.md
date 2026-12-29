@@ -14,6 +14,15 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.18
+
+- `check_protocol` names the subjects for which a model's own Laplace approximation
+  (`laplace_marginals_and_gradient`) has no finite value. When
+  `laplace_conditional_moments` reported the same `-Inf` and returned the start of its
+  failed search as the mode, the check compared that start and said that it "is not a
+  mode of the complete-data density". It fails as before, with the cause. A subject
+  whose mode lies on a kink is left out here too, also when its value is `NaN`.
+
 ## 0.2.17
 
 - `check_protocol` no longer stops with a `NonsmoothModeError` when a subject's mode
