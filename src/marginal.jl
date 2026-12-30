@@ -47,18 +47,19 @@ function _check_approximation(a::AdaptiveGaussHermite)
     return nothing
 end
 
-# Quadrature or sampling points for each subject, held fixed in the
-# mu-referenced coordinates φ = η + X θ_μ. `offset[k][j]` is the log weight of
-# point j minus its proposal log density, so each subject's marginal is
-# `logsumexp(conditional + prior + offset)`.
-struct _PreparedPoints{M, A, L}
+# Keep φ = η + X θ_μ fixed by storing η and the reference θ_μ separately.
+# Forming φ and then subtracting X θ_μ can erase an entire random effect.
+# `offset[k][j]` is the log weight of point j minus its proposal log density,
+# so each subject's marginal is `logsumexp(conditional + prior + offset)`.
+struct _PreparedPoints{M, A, L, T}
     model::M
     approximation::A
     layout::L
     subjects::Vector{Int}
     indices::Vector{Int}
     design::Vector{Matrix{Float64}}
-    phi::Vector{Matrix{Float64}}
+    theta_mu::Vector{T}
+    eta::Vector{Matrix{Float64}}
     offset::Vector{Vector{Float64}}
     reference::Vector{Float64}
     cache::Dict{Vector{Float64}, Vector{Vector{Float64}}}
@@ -113,8 +114,8 @@ function _points_at_modes(approximation, model, θ, σ, ω, ebe, rng)
     hessians = ebe.hessians === nothing ?
         _difference_eta_hessians(model, layout, ids, θ, σ, re_prior(model, ω), modes) :
         [convert(AbstractMatrix{Float64}, H) for H in ebe.hessians]
-    θμ = Float64.(θ[indices])
-    phi = Matrix{Float64}[]
+    θμ = θ[indices]
+    eta = Matrix{Float64}[]
     offset = Vector{Float64}[]
     for (k, i) in enumerate(ids)
         F = cholesky(Symmetric(-hessians[k]); check = false)
@@ -122,12 +123,12 @@ function _points_at_modes(approximation, model, θ, σ, ω, ebe, rng)
             "subject $i: the complete-data curvature at its conditional mode is not positive definite"))
         scale, logdet_A = _curvature_scale(F)
         Z, w = _marginal_points(approximation, rng, length(modes[k]), logdet_A)
-        push!(phi, (modes[k] .+ design[k] * θμ) .+ scale(Z))
+        push!(eta, modes[k] .+ scale(Z))
         push!(offset, w)
     end
     nonmu = setdiff(1:layout.ntheta, indices)
     reference = Float64.(vcat(θ[nonmu], σ))
-    return _PreparedPoints(model, approximation, layout, ids, indices, design, phi,
+    return _PreparedPoints(model, approximation, layout, ids, indices, design, θμ, eta,
         offset, reference, Dict{Vector{Float64}, Vector{Vector{Float64}}}(), Ref(0))
 end
 
@@ -219,17 +220,19 @@ function _conditional_point_values!(prepared::_PreparedPoints, θ, σ, progress 
     key = Float64.(vcat(θ[nonmu], σ))
     cached = get(prepared.cache, key, nothing)
     cached === nothing || return cached
-    θμ = θ[prepared.indices]
-    counts = [size(Φ, 2) for Φ in prepared.phi]
+    # Evaluate at the stored η and its matching θ_μ even on a cache miss
+    # where a covariance step perturbed both θ_μ and another coordinate.
+    θref = collect(θ)
+    θref[prepared.indices] = prepared.theta_mu
+    counts = [size(H, 2) for H in prepared.eta]
     values = [fill(NaN, n) for n in counts]
     with_progress(progress, maximum(counts);
             description = _points_label(prepared.approximation), transient = true) do points
         for j in 1:maximum(counts)
             throw_if_interrupted(points)
             ks = findall(>=(j), counts)
-            batch = _eta_batch(prepared.layout, [prepared.phi[k][:, j] - prepared.design[k] * θμ
-                for k in ks])
-            v = _proposal_loglikelihoods(prepared.model, prepared.subjects[ks], θ, σ, batch)
+            batch = _eta_batch(prepared.layout, [prepared.eta[k][:, j] for k in ks])
+            v = _proposal_loglikelihoods(prepared.model, prepared.subjects[ks], θref, σ, batch)
             prepared.calls[] += 1
             length(v) == length(ks) || throw(DimensionMismatch(
                 "conditional_loglikelihoods returned $(length(v)) values for $(length(ks)) subjects"))
@@ -253,13 +256,19 @@ _points_label(::AdaptiveGaussHermite) = "Quadrature points"
 function _point_marginals(prepared::_PreparedPoints, θ, σ, ω, progress = nothing)
     conditional = _conditional_point_values!(prepared, θ, σ, progress)
     prior = re_prior(prepared.model, ω)
-    θμ = θ[prepared.indices]
+    # Only the prior needs the deviation at the new θ_μ. Difference the
+    # coefficients before multiplying so unchanged coordinates cancel exactly.
+    Δθμ = prepared.theta_mu - θ[prepared.indices]
+    centered = iszero(Δθμ)
     n = length(prepared.subjects)
     ℓ, se, ess = zeros(n), zeros(n), zeros(n)
     for (k, i) in enumerate(prepared.subjects)
-        terms = [conditional[k][j] + prepared.offset[k][j] +
-            _subject_logprior(prior, i, prepared.phi[k][:, j] - prepared.design[k] * θμ)
-            for j in eachindex(conditional[k])]
+        shift = centered ? nothing : prepared.design[k] * Δθμ
+        terms = map(eachindex(conditional[k])) do j
+            η = view(prepared.eta[k], :, j)
+            lp = _subject_logprior(prior, i, shift === nothing ? η : η + shift)
+            conditional[k][j] + prepared.offset[k][j] + lp
+        end
         top = maximum(terms)
         isfinite(top) || throw(DomainError(top,
             "subject $i: every quadrature point has zero density; the marginal log-likelihood is not finite"))

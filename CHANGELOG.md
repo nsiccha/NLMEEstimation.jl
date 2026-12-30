@@ -14,6 +14,15 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.19
+
+- `marginal_loglikelihood` preserves small random effects in mu-referenced
+  models. Adding and subtracting the population mean could round away a
+  subject's deviation and distort its prior density. This affected adaptive
+  Gauss–Hermite quadrature (including Laplace), importance sampling and
+  `covariance_step`. It could also make `check_protocol` reject a correct
+  Laplace value supplied by the model.
+
 ## 0.2.18
 
 - `check_protocol` names the subjects for which a model's own Laplace approximation

@@ -68,6 +68,31 @@ using .TestCommon
     @test posterior.aic ≈ -2 * posterior.loglikelihood + 12
 end
 
+@testset "mu-referenced slope below the spacing of its population mean" begin
+    model = LinearGrowth([[0.0, 1.0, 2.0, 3.0]], [[2.1, 2.4, 3.2, 3.6]], nothing)
+    θ, σ = [1.0, 0.5], [log(0.3)]
+    # Rounding the slope to the nearest step at θ[2] moves it by several
+    # conditional standard deviations given the intercept.
+    s = 2.7e-18
+    ω = [log(0.5), 20s, log(s)]
+    exact = growth_exact(model, vcat(θ, σ, ω))
+    for approximation in (AdaptiveGaussHermite(nodes = 1), AdaptiveGaussHermite(nodes = 3),
+            ImportanceSampling(draws = 32, df = Inf))
+        result = marginal_loglikelihood(model, θ, σ, ω; approximation, rng = Xoshiro(1))
+        @test result.loglikelihood ≈ exact atol = 1e-8
+        @test result.standard_error < 1e-8
+    end
+    @test check_protocol(LaplaceHooked(model, growth_exact_subject), θ, σ, ω)
+
+    # Moving the fixed slope into the observations leaves the intercept score
+    # unchanged. The covariance step reuses the same draws as the intercept moves.
+    detrended = LinearGrowth(model.t, [model.y[1] .- θ[2] .* model.t[1]], nothing)
+    score(m, slope) = only(covariance_step(m, [θ[1], slope], σ, ω;
+        approximation = ImportanceSampling(draws = 32, df = Inf), rng = Xoshiro(1),
+        method = :s, free = [1]).gradient)
+    @test score(model, θ[2]) ≈ score(detrended, 0.0) atol = 1e-8
+end
+
 @testset "marginal likelihood: ragged nested effects" begin
     model = occasions_model()
     layout = nlme_layout(model)
