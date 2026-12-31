@@ -14,6 +14,19 @@ NLMEEstimation commit is then refused when it resolves, with
 `Unsatisfiable requirements detected for package NLMEEstimation`, instead of
 failing or silently behaving differently at run time.
 
+## 0.2.20
+
+- `check_protocol` scales off-diagonal log-Cholesky covariance perturbations by
+  each row's standard deviation and refines the finite-difference step by
+  halving with Richardson extrapolation on a mismatch when checking a model's
+  own Laplace gradients (`laplace_marginals_and_gradient`,
+  `laplace_conditionals_and_population_gradient`, and
+  `laplace_conditionals_and_gradients`). Previously a fixed `1e-4` step in the
+  unscaled off-diagonal Cholesky entries could make central-difference
+  truncation error exceed the `1e-5` tolerance at small random-effect standard
+  deviations, rejecting an exact gradient. Failure messages now report the step
+  size alongside the central difference. Tolerances and estimation are unchanged.
+
 ## 0.2.19
 
 - `marginal_loglikelihood` preserves small random effects in mu-referenced

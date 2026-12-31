@@ -349,23 +349,134 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
             "compared at its own modes, and otherwise η can start the check near them")
     end
     rng = Xoshiro(0)
-    dθ, dσ, dω = randn(rng, length(θ)), randn(rng, length(σ)), randn(rng, length(ω))
-    h = 1.0e-4
+    dθ = randn(rng, length(θ))
+    dσ = randn(rng, length(σ))
+    dω = randn(rng, length(ω)) .* _omega_direction_scales(nlme_layout(model), ω)
     # The gradient is of the listed subjects' sum: without the kinked ones it is
     # another call's.
     start = _columns(H, smooth)
-    if length(checked) < length(ids)
-        _, gθ, gσ, gω = laplace_marginals_and_gradient(model, checked, θ, σ, ω, start)
+    center = if length(checked) < length(ids)
+        checked_terms, gθ, gσ, gω = laplace_marginals_and_gradient(model, checked, θ, σ, ω, start)
+        sum(checked_terms)
+    else
+        sum(terms)
     end
-    summed(s) = sum(first(laplace_marginals_and_gradient(model, checked, θ .+ s * h .* dθ,
-        σ .+ s * h .* dσ, ω .+ s * h .* dω, start)))
-    difference = (summed(1) - summed(-1)) / 2h
+    summed(t) = sum(first(laplace_marginals_and_gradient(model, checked, θ .+ t .* dθ,
+        σ .+ t .* dσ, ω .+ t .* dω, start)))
     directional = dot(gθ, dθ) + dot(gσ, dσ) + dot(gω, dω)
-    tol = max(rtol, 1.0e-5)
-    isapprox(directional, difference; rtol = tol, atol = tol) || violation(
-        "laplace_marginals_and_gradient's gradient along a random direction is " *
-        "$directional, but a central difference of its values gives $difference")
+    _check_directional_difference(violation,
+        "laplace_marginals_and_gradient's gradient along a random direction",
+        summed, center, directional, max(rtol, 1.0e-5))
     return nothing
+end
+
+const _DIRECTIONAL_STEP = 1.0e-4
+const _DIRECTIONAL_MAX_HALVINGS = 16
+
+# Scale of each log-Cholesky coordinate in `ω`: 1 for the logarithmic diagonal
+# entries, and row j's standard deviation (the Euclidean norm of row j of L) for
+# off-diagonal entries L[j, l] (j > l), which live on that row's natural scale.
+# Since sd_j ≥ |L[j, l]|, perturbing L[j, l] by h * sd_j neither overshoots small
+# standard deviations nor cancels against a large correlated entry when L[j, j] is
+# tiny.
+function _omega_direction_scales(layout, ω)
+    scales = ones(Float64, length(ω))
+    for (k, range) in zip(_omega_family_sizes(layout), _omega_family_ranges(layout))
+        c = first(range)
+        for j in 1:k
+            sd = exp(float(ω[c + j - 1]))
+            for l in 1:(j - 1)
+                sd = hypot(sd, float(ω[c + l - 1]))
+            end
+            scale = isfinite(sd) && sd > 0 ? Float64(sd) : 1.0
+            for l in 1:(j - 1)
+                scales[c + l - 1] = scale
+            end
+            c += j
+        end
+    end
+    return scales
+end
+
+# Compare an analytical directional derivative against a central difference of
+# `value_at(t)` at `t = 0`. A passing first difference at `h = _DIRECTIONAL_STEP`
+# costs two evaluations. On a mismatch, halve `h` and apply Richardson
+# extrapolation `(4 D(h/2) - D(h)) / 3`: a coarse step loses its truncation error
+# rapidly (O(h²) for D, O(h⁴) for R), while a wrong gradient keeps its gap once
+# the difference converges. Stop as soon as the difference converges away from
+# `directional`, hits floating-point cancellation, or stops shrinking.
+function _check_directional_difference(violation, label, value_at, center, directional, tol;
+        h0 = _DIRECTIONAL_STEP, max_halvings = _DIRECTIONAL_MAX_HALVINGS)
+    isfinite(directional) || violation("$label is $directional; expected a finite real")
+    agrees(a, b) = isapprox(a, b; rtol = tol, atol = tol)
+    h = float(h0)
+    up, down = value_at(h), value_at(-h)
+    D = (up - down) / (2h)
+    if isfinite(D) && agrees(directional, D)
+        return nothing
+    end
+    center_mag = isfinite(center) ? abs(float(center)) : 0.0
+    prev_D, prev_h = D, h
+    prev_R = nothing
+    prev_gap = Inf
+    stalls = 0
+    best_D, best_h = D, h
+    best_prev_D, best_prev_h = NaN, NaN
+    best_err = Inf
+    for _ in 1:max_halvings
+        h /= 2
+        up, down = value_at(h), value_at(-h)
+        D = (up - down) / (2h)
+        if !isfinite(D)
+            isfinite(best_D) && break
+            best_D, best_h = D, h
+            prev_D, prev_h = D, h
+            continue
+        end
+        mag = max(1.0, center_mag, abs(float(up)), abs(float(down)))
+        roundoff = eps(mag) / h
+        if !isfinite(prev_D)
+            best_D, best_h = D, h
+            scale = max(1.0, abs(float(directional)), abs(float(D)))
+            roundoff <= tol * scale && agrees(directional, D) && return nothing
+            prev_D, prev_h = D, h
+            continue
+        end
+        R = (4 * D - prev_D) / 3
+        gap = abs(D - prev_D)
+        trunc_est = gap / 3
+        scale = max(1.0, abs(float(directional)), abs(float(R)), abs(float(D)))
+        if roundoff > tol * scale
+            break
+        end
+        if trunc_est < best_err
+            best_err = trunc_est
+            best_D, best_h = D, h
+            best_prev_D, best_prev_h = prev_D, prev_h
+        end
+        if agrees(directional, D)
+            return nothing
+        end
+        if agrees(directional, R) && prev_R !== nothing && agrees(R, prev_R)
+            return nothing
+        end
+        if trunc_est <= (tol / 4) * scale && !agrees(directional, R)
+            break
+        end
+        if gap >= prev_gap
+            stalls += 1
+            stalls >= 3 && break
+        else
+            stalls = 0
+        end
+        prev_D, prev_h = D, h
+        prev_R = R
+        prev_gap = gap
+    end
+    detail = isfinite(best_prev_h) ?
+        "gives $best_D at step $best_h ($best_prev_D at step $best_prev_h)" :
+        "gives $best_D at step $best_h"
+    violation("$label is $directional, but a central difference of its values $detail")
 end
 
 # A mode on a kink has no curvature, so no Laplace approximation to compare the
