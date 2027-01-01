@@ -345,17 +345,16 @@ function _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H
                 "differ from the package's $(reference[2][k][integrated_entries])")
     end
     checked = ids[smooth]
-    step = 1.0e-4
     tol = max(rtol, 1.0e-5)
     if !isempty(smooth)
-        shifted(t) = _from_columns(M, [_column(M, k) .+ (t * step) .* directions[k]
+        shifted(t) = _from_columns(M, [_column(M, k) .+ t .* directions[k]
             for k in smooth])
         summed(t) = sum(laplace_conditionals(model, families, checked, θ, σ, ω, shifted(t)))
-        difference = (summed(1) - summed(-1)) / 2step
+        center = sum(k -> ℓ[k], smooth)
         directional = sum(k -> dot(_column(G, k), directions[k]), smooth)
-        isapprox(directional, difference; rtol = tol, atol = tol) || violation(
+        _check_directional_difference(violation,
             "laplace_conditionals_and_gradients' gradient along a random direction of the " *
-            "sampled entries is $directional, but a central difference of its values gives $difference")
+            "sampled entries", summed, center, directional, tol)
     end
     mr = mu_referencing(model)
     mu = mr === nothing ? Int[] : mr.theta_indices
@@ -367,17 +366,21 @@ function _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H
         "laplace_conditionals_and_population_gradient returned gradients of lengths " *
         "$(map(length, (gθ, gσ, gω))); expected $(map(length, (θ, σ, ω)))")
     isempty(smooth) && return nothing
-    dθ, dσ, dω = randn(rng, length(θ)), randn(rng, length(σ)), randn(rng, length(ω))
+    dθ = randn(rng, length(θ))
+    dσ = randn(rng, length(σ))
+    dω = randn(rng, length(ω)) .* _omega_direction_scales(layout, ω)
     start = _columns(M, smooth)
-    if !isempty(kinked)
-        _, gθ, gσ, gω = _laplace_population_gradient(model, families, checked, θ, σ, ω, start)
+    center = if !isempty(kinked)
+        checked_ℓp, gθ, gσ, gω = _laplace_population_gradient(model, families, checked, θ, σ, ω, start)
+        sum(checked_ℓp)
+    else
+        sum(ℓp)
     end
-    population(t) = sum(laplace_conditionals(model, families, checked, θ .+ (t * step) .* dθ,
-        σ .+ (t * step) .* dσ, ω .+ (t * step) .* dω, start))
-    difference = (population(1) - population(-1)) / 2step
+    population(t) = sum(laplace_conditionals(model, families, checked, θ .+ t .* dθ,
+        σ .+ t .* dσ, ω .+ t .* dω, start))
     directional = dot(gθ, dθ) + dot(gσ, dσ) + dot(gω, dω)
-    isapprox(directional, difference; rtol = tol, atol = tol) || violation(
-        "laplace_conditionals_and_population_gradient's gradient along a random direction " *
-        "is $directional, but a central difference of its values gives $difference")
+    _check_directional_difference(violation,
+        "laplace_conditionals_and_population_gradient's gradient along a random direction",
+        population, center, directional, tol)
     return nothing
 end
