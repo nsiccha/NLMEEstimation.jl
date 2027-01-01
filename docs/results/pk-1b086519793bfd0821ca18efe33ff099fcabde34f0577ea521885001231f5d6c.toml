@@ -22,13 +22,13 @@ pk_diagnostics = """(subject_modes_converged = true, largest_scaled_gradient = 6
 pk_fit = """Converged: true; subjects: 20\nka (1/h), CL (L/h), V (L): [1.194, 4.188, 36.022]\n"""
 
 [receipt]
-created_utc = "2026-12-31T00:37:59.706"
-elapsed_seconds = 677.353256595
+created_utc = "2027-01-01T00:29:25.378"
+elapsed_seconds = 62.99255471
 inputs = ["Project.toml", "docs/Project.toml", "research/docs/pk_fit.jl", "research/docs/pk_diagnostics.jl", "research/docs/generate.jl", "research/docs/cache.jl", "src/NLMEEstimation.jl", "src/ReferenceModels.jl", "src/conformance.jl", "src/covariance.jl", "src/diagnostics.jl", "src/empirical_bayes.jl", "src/fixed_omega.jl", "src/focei.jl", "src/inputs.jl", "src/integrated.jl", "src/kinks.jl", "src/laplace_gradient.jl", "src/layout.jl", "src/louis.jl", "src/marginal.jl", "src/matrixfree_curvature.jl", "src/protocol.jl", "src/ragged.jl", "src/re_prior.jl", "src/saem.jl", "src/sparse_curvature.jl"]
 julia = "1.12.7"
-key = "08645e230d8ff75004bb856c54b8bc3c6568253267f51b67478a7267b9d5540d"
+key = "1b086519793bfd0821ca18efe33ff099fcabde34f0577ea521885001231f5d6c"
 source_dirty = false
-source_revision = "61fdae9ff4b830d36159a837368f0194179908d3"
+source_revision = "f3faac2143142ad2725715897efa1d18b55d1ce8"
 
     [receipt.dependencies]
     ADTypes = "1.25.1"
@@ -155,7 +155,7 @@ source_revision = "61fdae9ff4b830d36159a837368f0194179908d3"
     Missings = "1.2.1"
     Mmap = "1.11.0"
     MozillaCACerts_jll = "2025.11.4"
-    NLMEEstimation = "0.2.19"
+    NLMEEstimation = "0.2.20"
     NLSolversBase = "8.0.1"
     NLopt = "1.3.0"
     NLopt_jll = "2.11.0+0"
