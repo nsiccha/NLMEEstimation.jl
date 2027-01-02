@@ -242,7 +242,7 @@ _saem_chain_active(plan::_IntegrationPlan, active, n) =
 # The package's own Laplace approximation of the entries of the families
 # `families` given the other entries of `H`: per subject its value, its full η
 # at the mode, and the covariance blocks of its integrated instances; last, the
-# positions in `ids` of the subjects whose mode lies on a kink, which have no Laplace
+# mask over `ids` of the subjects whose mode lies on a kink, which have no Laplace
 # approximation and keep their entries of `H`. It is `check_protocol`'s reference on
 # small subjects: a gradient-only search, and each covariance from a dense difference
 # Hessian.
@@ -251,14 +251,17 @@ function _conditioned_laplace(model, families, ids, θ, σ, ω, H)
     values = Float64.(conditional_loglikelihoods(model, ids, θ, σ, H))
     modes = [Vector{Float64}(_column(H, k)) for k in eachindex(ids)]
     covariances = [Matrix{Float64}[] for _ in ids]
-    r.layout === nothing && return values, modes, covariances, Int[]
+    nonsmooth = falses(length(ids))
+    r.layout === nothing && return values, modes, covariances, nonsmooth
     view = _EntriesView(model, r.layout, ids[r.positions], r.slots, _columns(H, r.positions))
     ωr = ω[r.omega]
     start = _eta_batch(r.layout, [modes[k][s] for (k, s) in zip(r.positions, r.slots)])
     ebe = empirical_bayes(view, θ, σ, ωr; η0 = start)
-    kinked = r.positions[ebe.nonsmooth]
+    # Subjects without integrated entries have no mode to check. Keep their
+    # conditional values in the comparison, in the caller's original order.
+    nonsmooth[r.positions] = ebe.nonsmooth
     smooth = findall(!, ebe.nonsmooth)
-    isempty(smooth) && return values, modes, covariances, kinked
+    isempty(smooth) && return values, modes, covariances, nonsmooth
     laplace = marginal_loglikelihood(view, θ, σ, ωr; subjects = smooth, η0 = ebe,
         approximation = AdaptiveGaussHermite(nodes = 1))
     at = [Vector{Float64}(_eta_column(ebe.modes, j)) for j in smooth]
@@ -270,7 +273,7 @@ function _conditioned_laplace(model, families, ids, θ, σ, ω, H)
         Σ = inv(Symmetric(-hessians[c]))
         covariances[k] = [Matrix(Σ[b, b]) for (_, b) in _subject_blocks(r.layout, j)]
     end
-    return values, modes, covariances, kinked
+    return values, modes, covariances, nonsmooth
 end
 
 # `check_protocol`'s checks of the methods `integrated_families` asks for.
@@ -291,7 +294,7 @@ function _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H
     length(ℓ) == _nchains(G) == length(ids) || violation(
         "laplace_conditionals_and_gradients returned $(length(ℓ)) values and " *
         "$(_nchains(G)) gradients for $(length(ids)) subjects")
-    all(x -> x isa Real && isfinite(x), ℓ) || violation(
+    all(_is_finite_real, ℓ) || violation(
         "laplace_conditionals_and_gradients returned the values $ℓ; expected finite reals")
     values = laplace_conditionals(model, families, ids, θ, σ, ω, H)
     close(values, ℓ) || violation(
@@ -302,16 +305,14 @@ function _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H
     _nchains(M) == length(C) == length(ids) || violation(
         "laplace_conditional_moments returned $(_nchains(M)) modes and $(length(C)) " *
         "covariance lists for $(length(ids)) subjects")
-    reference = _conditioned_laplace(model, families, ids, θ, σ, ω, M)
-    kinked = last(reference)
-    smooth = setdiff(eachindex(ids), kinked)
-    _warn_kinked("The Laplace approximation of the integrated families $families",
-        ids[kinked], length(smooth))
+    ref_values, ref_modes, ref_covs, nonsmooth = _conditioned_laplace(model, families, ids, θ, σ, ω, M)
+    smooth, checked, start = _smooth_subjects(
+        "The Laplace approximation of the integrated families $families", ids, nonsmooth, M)
     directions = Vector{Vector{Float64}}(undef, length(ids))
     rng = Xoshiro(0)
     for (k, i) in enumerate(ids)
         h, g, m = _column(H, k), _column(G, k), _column(M, k)
-        integrated_entries = reduce(vcat, collect.(plan.ranges[k]); init = Int[])
+        integrated_entries = collect(Int, Iterators.flatten(plan.ranges[k]))
         sampled = setdiff(eachindex(h), integrated_entries)
         length(g) == length(h) || violation("subject $i: laplace_conditionals_and_gradients " *
             "returned a gradient of length $(length(g)); expected $(length(h))")
@@ -331,20 +332,19 @@ function _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H
         d = zeros(length(h))
         d[sampled] = randn(rng, length(sampled))
         directions[k] = d
-        k in kinked && continue
-        for (B, R) in zip(C[k], reference[3][k])
+        nonsmooth[k] && continue
+        for (B, R) in zip(C[k], ref_covs[k])
             isapprox(B, R; rtol = max(rtol, 1.0e-5), atol = max(rtol, 1.0e-5)) ||
                 violation("subject $i: laplace_conditional_moments covariance block $B " *
                     "differs from the package's Laplace approximation $R")
         end
-        close(ℓ[k], reference[1][k]) || violation("subject $i: " *
+        close(ℓ[k], ref_values[k]) || violation("subject $i: " *
             "laplace_conditionals_and_gradients value $(ℓ[k]) differs from the package's " *
-            "Laplace approximation $(reference[1][k])")
-        isapprox(m, reference[2][k]; rtol = max(rtol, 1.0e-5), atol = max(rtol, 1.0e-5)) ||
+            "Laplace approximation $(ref_values[k])")
+        isapprox(m, ref_modes[k]; rtol = max(rtol, 1.0e-5), atol = max(rtol, 1.0e-5)) ||
             violation("subject $i: laplace_conditional_moments modes $(m[integrated_entries]) " *
-                "differ from the package's $(reference[2][k][integrated_entries])")
+                "differ from the package's $(ref_modes[k][integrated_entries])")
     end
-    checked = ids[smooth]
     tol = max(rtol, 1.0e-5)
     if !isempty(smooth)
         shifted(t) = _from_columns(M, [_column(M, k) .+ t .* directions[k]
@@ -359,28 +359,19 @@ function _check_integrated(violation, model, integrated, subjects, θ, σ, ω, H
     mr = mu_referencing(model)
     mu = mr === nothing ? Int[] : mr.theta_indices
     layout.nsigma > 0 || length(mu) < layout.ntheta || return nothing
-    ℓp, gθ, gσ, gω = _laplace_population_gradient(model, families, ids, θ, σ, ω, M)
+    result = _laplace_population_gradient(model, families, ids, θ, σ, ω, M)
+    ℓp, gθ, gσ, gω = result
     close(ℓp, ℓ) || violation(
         "laplace_conditionals_and_population_gradient values $ℓp ≠ laplace_conditionals values $ℓ")
     map(length, (gθ, gσ, gω)) == map(length, (θ, σ, ω)) || violation(
         "laplace_conditionals_and_population_gradient returned gradients of lengths " *
         "$(map(length, (gθ, gσ, gω))); expected $(map(length, (θ, σ, ω)))")
     isempty(smooth) && return nothing
-    dθ = randn(rng, length(θ))
-    dσ = randn(rng, length(σ))
-    dω = randn(rng, length(ω)) .* _omega_direction_scales(layout, ω)
-    start = _columns(M, smooth)
-    center = if !isempty(kinked)
-        checked_ℓp, gθ, gσ, gω = _laplace_population_gradient(model, families, checked, θ, σ, ω, start)
-        sum(checked_ℓp)
-    else
-        sum(ℓp)
+    if length(checked) < length(ids)
+        result = _laplace_population_gradient(model, families, checked, θ, σ, ω, start)
     end
-    population(t) = sum(laplace_conditionals(model, families, checked, θ .+ t .* dθ,
-        σ .+ t .* dσ, ω .+ t .* dω, start))
-    directional = dot(gθ, dθ) + dot(gσ, dσ) + dot(gω, dω)
-    _check_directional_difference(violation,
-        "laplace_conditionals_and_population_gradient's gradient along a random direction",
-        population, center, directional, tol)
-    return nothing
+    _check_population_direction(violation, "laplace_conditionals_and_population_gradient",
+            rng, layout, (θ, σ, ω), result, tol) do θt, σt, ωt
+        laplace_conditionals(model, families, checked, θt, σt, ωt, start)
+    end
 end

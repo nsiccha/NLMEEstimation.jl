@@ -107,7 +107,7 @@ function _exact_parts(m::ClosedLinearLaplace, F, i, θ, σ, ω, η)
     Z = m.Z
     Lfull = _block_L(m.layout, ω)
     blocks = NE._subject_blocks(m.layout, i)
-    U = reduce(vcat, [collect(r) for (f, r) in blocks if f in F]; init = Int[])
+    U = collect(Int, Iterators.flatten(r for (f, r) in blocks if f in F))
     S = setdiff(1:size(Z, 2), U)
     s2 = exp(2σ[1])
     LU = Lfull[U, U]
@@ -131,17 +131,6 @@ function _exact_parts(m::ClosedLinearLaplace, F, i, θ, σ, ω, η)
         gη[S] = ZS' * a
     end
     return val, gθ, gσ, gω, gη, U, S, LU, ZU, r, s2
-end
-
-function NE.laplace_marginals_and_gradient(m::ClosedLinearLaplace, subjects, θ, σ, ω, H)
-    m.calls[] += 1
-    F = NE._families(m.layout)
-    z = zeros(size(m.Z, 2))
-    parts = [_exact_parts(m, F, i, θ, σ, ω, z) for i in subjects]
-    gθ = m.gθ_scale .* sum(p[2] for p in parts)
-    gσ = m.gσ_scale .* sum(p[3] for p in parts)
-    gω = m.gω_scale .* sum(p[4] for p in parts)
-    return first.(parts), gθ, gσ, gω
 end
 
 function NE.laplace_conditionals(m::ClosedLinearLaplace, F, subjects, θ, σ, ω, H)
@@ -193,6 +182,7 @@ function NE.laplace_conditional_moments(m::ClosedLinearLaplace, F, subjects, θ,
     return vals, NE._eta_batch(m.layout, modes), covs
 end
 
+# The default laplace_marginals_and_gradient calls this with every family.
 function NE.laplace_conditionals_and_population_gradient(m::ClosedLinearLaplace, F, subjects, θ, σ, ω, H)
     m.calls[] += 1
     parts = [_exact_parts(m, F, i, θ, σ, ω, NE._eta_column(H, k))
@@ -256,41 +246,31 @@ end
 
 using .LaplaceGradientCheckFixture
 
-@testset "check_protocol: small and large SDs in laplace_marginals_and_gradient" begin
-    # Exact reporter MWE scales (0.5, 0.05, 0.005) plus extreme scales.
-    for (scale, mean) in ((0.5, [1.0, 0.5]), (0.05, [1.0, 0.5]), (0.005, [1.0, 0.5]),
-            (1.0e-5, [1.0, 0.5]), (1.0e-8, [0.0, 0.0]), (1.0e4, [1.0, 0.5]))
-        Z, Y = LaplaceGradientCheckFixture.growth_data(scale; mean)
-        m = LaplaceGradientCheckFixture.ClosedLinearLaplace(Z, Y)
-        θ = mean .+ 0.3 * scale
-        σ = [log(1.2 * scale)]
-        ω = [log(1.3 * scale), 0.3 * scale, log(0.6 * scale)]
-        m.calls[] = 0
-        @test check_protocol(m, θ, σ, ω)
-        # Off-diagonal scaling makes the initial step accurate down through 0.005 and up to 1e4
-        # (1 center + 2 FD calls). At 1e-5 and 1e-8 the O(h²/scale) cross-term between unscaled
-        # dθ and dσ/dω exceeds 1e-5 at h = 1e-4, and Richardson step halving resolves it cleanly.
-        if scale >= 0.005
-            @test m.calls[] == 3
-        else
-            @test m.calls[] <= 9
-        end
+# Construct the fixture and exercise the first hook call in the same function.
+function check_growth_direction(scale; n = 24, ragged = false, mean = [1.0, 0.5])
+    Z, Y = LaplaceGradientCheckFixture.growth_data(scale; n, mean)
+    m = LaplaceGradientCheckFixture.ClosedLinearLaplace(Z, Y; ragged)
+    θ = mean .+ 0.3 * scale
+    σ = [log(1.2 * scale)]
+    ω = [log(1.3 * scale), 0.3 * scale, log(0.6 * scale)]
+    passed = check_protocol(m, θ, σ, ω)
+    @test passed
+    # One center and two differences suffice at ordinary scales. At 1e-5 and
+    # 1e-8 the O(h²/scale) cross-term between dθ and dσ/dω needs refinement.
+    if scale >= 0.005
+        @test m.calls[] == 3
+    else
+        @test m.calls[] <= 9
     end
+end
 
-    # Ragged layout with a 2×2 correlated family at small SDs.
+@testset "check_protocol: small and large SDs in laplace_marginals_and_gradient" begin
+    for scale in (0.5, 0.05, 0.005, 1.0e-5, 1.0e4)
+        check_growth_direction(scale)
+    end
+    check_growth_direction(1.0e-8; mean = zeros(2))
     for scale in (0.005, 1.0e-5)
-        Z, Y = LaplaceGradientCheckFixture.growth_data(scale; n = 10)
-        m = LaplaceGradientCheckFixture.ClosedLinearLaplace(Z, Y; ragged = true)
-        θ = [1.0, 0.5] .+ 0.3 * scale
-        σ = [log(1.2 * scale)]
-        ω = [log(1.3 * scale), 0.3 * scale, log(0.6 * scale)]
-        m.calls[] = 0
-        @test check_protocol(m, θ, σ, ω)
-        if scale >= 0.005
-            @test m.calls[] == 3
-        else
-            @test m.calls[] <= 9
-        end
+        check_growth_direction(scale; n = 10, ragged = true)
     end
 
     # 3×3 correlated covariance block (three off-diagonal entries across rows 2 and 3).

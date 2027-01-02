@@ -295,7 +295,8 @@ end
 function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol)
     provides_laplace_gradient(model) || return nothing
     ids = collect(Int, subjects)
-    terms, gθ, gσ, gω = laplace_marginals_and_gradient(model, ids, θ, σ, ω, H)
+    result = laplace_marginals_and_gradient(model, ids, θ, σ, ω, H)
+    terms, gθ, gσ, gω = result
     length(terms) == length(ids) || violation(
         "laplace_marginals_and_gradient returned $(length(terms)) values for $(length(ids)) subjects")
     map(length, (gθ, gσ, gω)) == map(length, (θ, σ, ω)) || violation(
@@ -308,9 +309,7 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
     modes = _laplace_hook_modes(violation, model, ids, θ, σ, ω, H, terms, tol)
     ebe = empirical_bayes(model, θ, σ, ω; subjects = ids,
         η0 = modes === nothing ? H : modes)
-    smooth = findall(!, ebe.nonsmooth)
-    checked = ids[smooth]
-    _warn_kinked("laplace_marginals_and_gradient", ids[ebe.nonsmooth], length(checked))
+    smooth, checked, start = _smooth_subjects("laplace_marginals_and_gradient", ids, ebe.nonsmooth, H)
     isempty(checked) && return nothing
     # Before any mode is compared: where the model's own search failed there is none.
     failed = filter(k -> !_is_finite_real(terms[k]), smooth)
@@ -348,26 +347,29 @@ function _check_laplace_gradient(violation, model, subjects, θ, σ, ω, H, rtol
             "that implements laplace_conditional_moments for every family integrated is " *
             "compared at its own modes, and otherwise η can start the check near them")
     end
-    rng = Xoshiro(0)
+    # A hook's gradient is for the sum over its entire batch.
+    if length(checked) < length(ids)
+        result = laplace_marginals_and_gradient(model, checked, θ, σ, ω, start)
+    end
+    _check_population_direction(violation, "laplace_marginals_and_gradient",
+            Xoshiro(0), nlme_layout(model), (θ, σ, ω), result, mtol) do θt, σt, ωt
+        first(laplace_marginals_and_gradient(model, checked, θt, σt, ωt, start))
+    end
+end
+
+# Draw and perturb the same population coordinates for marginal and integrated
+# hooks. Only the way to evaluate their per-subject values differs.
+function _check_population_direction(values_at, violation, method, rng, layout, parameters,
+        result, tol)
+    θ, σ, ω = parameters
+    terms, gθ, gσ, gω = result
     dθ = randn(rng, length(θ))
     dσ = randn(rng, length(σ))
-    dω = randn(rng, length(ω)) .* _omega_direction_scales(nlme_layout(model), ω)
-    # The gradient is of the listed subjects' sum: without the kinked ones it is
-    # another call's.
-    start = _columns(H, smooth)
-    center = if length(checked) < length(ids)
-        checked_terms, gθ, gσ, gω = laplace_marginals_and_gradient(model, checked, θ, σ, ω, start)
-        sum(checked_terms)
-    else
-        sum(terms)
-    end
-    summed(t) = sum(first(laplace_marginals_and_gradient(model, checked, θ .+ t .* dθ,
-        σ .+ t .* dσ, ω .+ t .* dω, start)))
+    dω = randn(rng, length(ω)) .* _omega_direction_scales(layout, ω)
+    summed(t) = sum(values_at(θ .+ t .* dθ, σ .+ t .* dσ, ω .+ t .* dω))
     directional = dot(gθ, dθ) + dot(gσ, dσ) + dot(gω, dω)
-    _check_directional_difference(violation,
-        "laplace_marginals_and_gradient's gradient along a random direction",
-        summed, center, directional, max(rtol, 1.0e-5))
-    return nothing
+    return _check_directional_difference(violation,
+        "$method's gradient along a random direction", summed, sum(terms), directional, tol)
 end
 
 const _DIRECTIONAL_STEP = 1.0e-4
@@ -481,15 +483,18 @@ end
 
 # A mode on a kink has no curvature, so no Laplace approximation to compare the
 # model's `method` with: say which subjects the check leaves out.
-function _warn_kinked(method, kinked, nchecked)
-    isempty(kinked) && return nothing
+function _smooth_subjects(method, ids, nonsmooth, H)
+    any(nonsmooth) || return eachindex(ids), ids, H
+    smooth = findall(!, nonsmooth)
+    kinked = ids[nonsmooth]
+    nchecked = length(smooth)
     @warn "check_protocol: the mode of subject(s) $kinked lies on a kink of the complete-data " *
         "log-density, where it has no curvature and so no Laplace approximation. $method " *
         (nchecked == 0 ? "was not compared with the package's Laplace approximation for any subject" :
             "was compared with the package's Laplace approximation for the other $nchecked " *
             "subject(s) only") * ". Results that use the model's Laplace approximation of the " *
         "subject(s) named here are unchecked."
-    return nothing
+    return smooth, ids[smooth], _columns(H, smooth)
 end
 
 _is_finite_real(x) = x isa Real && isfinite(x)
