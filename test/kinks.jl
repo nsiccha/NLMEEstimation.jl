@@ -359,6 +359,8 @@ const METHODS = (NewtonEBE(), QuasiNewtonEBE())
                 # In a batch that is not 1:n the names are still the model's subjects.
                 @test (@test_logs (:warn, r"subject\(s\) \[4\].*the other 1 subject\(s\) only") check(
                     model(); subjects = [4, 3]))
+                @test (@test_logs (:warn, r"subject\(s\) \[4, 2\].*the other 2 subject\(s\) only") check(
+                    model(); subjects = [4, 3, 2, 1]))
                 @test (@test_logs (:warn, r"subject\(s\) \[2, 4\].*not compared.*for any subject") check(
                     model(); subjects = [2, 4]))
                 # Without a kinked subject nothing is left out and nothing is said.
@@ -371,6 +373,19 @@ const METHODS = (NewtonEBE(), QuasiNewtonEBE())
                 end
             end
         end
+
+        # Subject 1 has no family 2. A kink in the restricted search has to
+        # be mapped back to the batch position, even across that gap.
+        layout = RaggedNLMELayout(1, 0, [1, 1], [[1, 1], [1, 2], [1, 2], [1, 2]])
+        m = KinkedLaplace(layout, b)
+        ids = [3, 1, 4, 2]
+        H = [zeros(2) for _ in ids]
+        values, _, covs, nonsmooth = NE._conditioned_laplace(m, [2], ids, θ, σ, ω, H)
+        @test ids[nonsmooth] == [4, 2]
+        @test isempty(covs[2])
+        @test values[2] == conditional_loglikelihood(m, 1, θ, σ, H[2])
+        absent = NE._conditioned_laplace(m, [2], [1], θ, σ, ω, H[2:2])
+        @test last(absent) == [false]
     end
 
     @testset "check_protocol names the subjects a model's own Laplace search failed at" begin
